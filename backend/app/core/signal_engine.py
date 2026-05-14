@@ -14,9 +14,9 @@ Pipeline for one symbol:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from ..ai.ai_analyst import AIResult, ai_analyst, grade_rank
 from ..analysis.behavior import evaluate_retail_trap, evaluate_time_behavior
@@ -32,7 +32,6 @@ from ..config import settings
 from ..models.signal import SignalDirection
 from ..utils.logger import get_logger
 from .execution_quality import compute_execution_quality, smart_skip_check
-from .guards import news_window_guard, session_open_guard
 from .risk_manager import TradePlan, build_trade_plan
 
 log = get_logger("apex.signal")
@@ -62,273 +61,63 @@ class GeneratedSignal:
     asymmetry_ratio: float = 0.0
     delivery_phase: str = ""
     trend_stage: str = ""
-    # Apex Section 5 — new fields surfaced on every published signal
-    rvol: float = 1.0
-    mfi: float = 50.0
-    mfi_divergence: Optional[str] = None
-    squeeze_state: Dict[str, str] = field(default_factory=dict)
-    avwap_levels: Dict[str, float] = field(default_factory=dict)
-    vwap_band_position: str = ""
-    oi_roc_fast: Optional[float] = None
-    oi_roc_slow: Optional[float] = None
-    btc_correlation_24h: Optional[float] = None
-    regime_vote_score: float = 0.0
-    confluence_breakdown: Dict[str, int] = field(default_factory=dict)
-    rr_at_tp1: float = 0.0
-    rr_at_tp2: float = 0.0
-    rr_at_tp3: Optional[float] = None
-    session_pnl_guard: float = 0.0
-    flags: List[str] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------- #
 # Hard gates (return reason string when veto, else None)
 # --------------------------------------------------------------------- #
-_REGIME_LABEL_SCORE = {
-    "trending": 2,
-    "expansion": 3,
-    "range_bound": 0,
-    "choppy": -1,
-    "compression": 1,
-    "low_liquidity": -3,
-    "high_volatility": -1,
-    "unknown": 0,
-}
-
-
-def _tf_regime_weight(tf: str) -> int:
-    """Three buckets so the vote is robust across ladder sizes."""
-    tf = tf.lower()
-    if tf in {"1m", "3m", "5m", "15m"}:
-        return 1
-    if tf in {"30m", "1h", "2h"}:
-        return 2
-    return 3
-
-
-def _regime_vote_breakdown(analysis: SymbolAnalysis) -> Dict[str, Any]:
-    """Weighted regime vote across all loaded TFs (Fix B in master prompt)."""
-    per_tf: List[Dict[str, Any]] = []
-    total = 0.0
-    for tf, ta in analysis.timeframes.items():
-        weight = _tf_regime_weight(tf)
-        label_score = max(
-            (_REGIME_LABEL_SCORE.get(lb, 0) for lb in ta.regime.labels),
-            default=0,
-        )
-        # If labels include low_liquidity it dominates the bucket.
-        if "low_liquidity" in ta.regime.labels:
-            label_score = _REGIME_LABEL_SCORE["low_liquidity"]
-        contribution = label_score * weight
-        total += contribution
-        per_tf.append(
-            {
-                "timeframe": tf,
-                "labels": list(ta.regime.labels),
-                "score": label_score,
-                "weight": weight,
-                "contribution": contribution,
-            }
-        )
-    return {"total": round(total, 2), "breakdown": per_tf}
-
-
-def _regime_gate(analysis: SymbolAnalysis, direction: str) -> Tuple[Optional[str], Dict[str, Any]]:
-    """
-    Weighted multi-TF regime vote. Returns ``(veto_or_None, vote_payload)``.
-
-    Veto only when the *weighted sum* across the whole ladder falls below
-    ``settings.min_regime_vote`` (default −2). This lets HTF chop coexist
-    with a clean LTF setup (and vice-versa).
-    """
-    if not analysis.timeframes:
-        return "no timeframes loaded", {"total": 0.0, "breakdown": []}
-    vote = _regime_vote_breakdown(analysis)
-    if vote["total"] < settings.min_regime_vote:
-        return (
-            f"weighted regime vote {vote['total']:+.1f} < MIN_REGIME_VOTE {settings.min_regime_vote:+.1f}",
-            vote,
-        )
-    return None, vote
+def _regime_gate(analysis: SymbolAnalysis, direction: str) -> Optional[str]:
+    primary = analysis.primary_tf()
+    if primary is None:
+        return "no primary timeframe"
+    regime = primary.regime
+    if "low_liquidity" in regime.labels:
+        return f"regime={regime.label} (low liquidity)"
+    if "choppy" in regime.labels:
+        return f"regime={regime.label} (choppy — reject breakouts)"
+    # Allow trades only when regime supports a directional move
+    if not (regime.allow_breakout or regime.allow_reversion):
+        return f"regime={regime.label} (no breakout / no reversion edge)"
+    return None
 
 
 def _pd_gate(analysis: SymbolAnalysis, direction: str) -> Optional[str]:
-    """
-    Premium/discount + VWAP σ-band combined gate.
-
-    Hard block when:
-      * Existing PD zone says "no longs in premium" / "no shorts in discount".
-      * Price is **above +2σ** (extreme premium) and we're proposing LONG.
-      * Price is **below −2σ** (extreme discount) and we're proposing SHORT.
-    """
     primary = analysis.primary_tf()
-    if primary is None:
+    if primary is None or primary.pd_zones is None:
         return None
     pd_ = primary.pd_zones
-    if pd_ is not None:
-        if direction == "LONG" and not pd_.long_allowed:
-            return f"LONG rejected — price in {pd_.location}"
-        if direction == "SHORT" and not pd_.short_allowed:
-            return f"SHORT rejected — price in {pd_.location}"
-
-    inds = primary.indicators
-    price = inds.last_close
-    upper2 = inds.vwap_upper2
-    lower2 = inds.vwap_lower2
-    if direction == "LONG" and upper2 and price >= upper2:
-        return f"LONG rejected — price ≥ +2σ VWAP band ({inds.vwap_band_position})"
-    if direction == "SHORT" and lower2 and price <= lower2:
-        return f"SHORT rejected — price ≤ −2σ VWAP band ({inds.vwap_band_position})"
+    if direction == "LONG" and not pd_.long_allowed:
+        return f"LONG rejected — price in {pd_.location}"
+    if direction == "SHORT" and not pd_.short_allowed:
+        return f"SHORT rejected — price in {pd_.location}"
     return None
 
 
 def _false_breakout_gate(analysis: SymbolAnalysis, direction: str) -> Optional[str]:
-    """
-    Veto direct fade-into-failed-breakout, **and** classic breakout/expansion
-    moves running on thin volume (RVOL < BREAKOUT_MIN_RVOL).
-    """
     primary = analysis.primary_tf()
     if primary is None:
         return None
     fb = primary.fake_breakout
-    if fb.is_fake and fb.direction is not None:
-        if fb.direction == "up" and direction == "LONG":
-            return f"likely fake breakout up (risk {fb.risk_score:.2f}): {', '.join(fb.reasons[:2])}"
-        if fb.direction == "down" and direction == "SHORT":
-            return f"likely fake breakdown (risk {fb.risk_score:.2f}): {', '.join(fb.reasons[:2])}"
-    # Low-volume breakout filter (Section 1 #5).
-    inds = primary.indicators
-    regime_labels = set(primary.regime.labels)
-    breakout_like = bool(regime_labels & {"expansion", "trending"})
-    if breakout_like and inds.rvol and inds.rvol < settings.breakout_min_rvol:
-        return (
-            f"breakout/expansion on thin volume — RVOL {inds.rvol:.2f} "
-            f"< BREAKOUT_MIN_RVOL {settings.breakout_min_rvol:.2f}"
-        )
+    if not fb.is_fake or fb.direction is None:
+        return None
+    # If we're proposing the same direction as the failed breakout — veto.
+    if fb.direction == "up" and direction == "LONG":
+        return f"likely fake breakout up (risk {fb.risk_score:.2f}): {', '.join(fb.reasons[:2])}"
+    if fb.direction == "down" and direction == "SHORT":
+        return f"likely fake breakdown (risk {fb.risk_score:.2f}): {', '.join(fb.reasons[:2])}"
     return None
 
 
-def _mfi_extreme_gate(analysis: SymbolAnalysis, direction: str) -> Optional[str]:
-    """Block fresh longs at MFI > OB / shorts at MFI < OS unless we're in
-    expansion regime (volatility breakouts can ride extremes legitimately)."""
+def _order_flow_gate(analysis: SymbolAnalysis, direction: str) -> Optional[str]:
     primary = analysis.primary_tf()
     if primary is None:
         return None
-    mfi_val = primary.indicators.mfi
-    if "expansion" in set(primary.regime.labels):
-        return None
-    if direction == "LONG" and mfi_val >= settings.mfi_overbought:
-        return f"MFI {mfi_val:.1f} ≥ overbought {settings.mfi_overbought:.0f} — no fresh long"
-    if direction == "SHORT" and mfi_val <= settings.mfi_oversold:
-        return f"MFI {mfi_val:.1f} ≤ oversold {settings.mfi_oversold:.0f} — no fresh short"
-    return None
-
-
-def _entry_tf_squeeze_gate(analysis: SymbolAnalysis, direction: str) -> Optional[str]:
-    """Suppress new signals while the entry TF is *inside* a BB-in-KC squeeze."""
-    if not settings.block_on_entry_tf_squeeze:
-        return None
-    primary = analysis.primary_tf()
-    if primary is None:
-        return None
-    if primary.indicators.squeeze_on and primary.indicators.squeeze_released is None:
-        return f"{primary.timeframe} inside BB-in-KC squeeze — wait for release"
-    return None
-
-
-def _order_flow_modifier(analysis: SymbolAnalysis, direction: str) -> Tuple[int, Optional[str]]:
-    """Synthetic CVD/aggression demoted to ±5 confidence (Fix D)."""
-    primary = analysis.primary_tf()
-    if primary is None:
-        return 0, None
     of = primary.order_flow
-    if direction == "LONG":
-        if of.cvd_divergence == "bearish" or of.aggression == "sellers":
-            return -5, f"synthetic flow opposes LONG (cvd={of.cvd_divergence}, agg={of.aggression})"
-        if of.cvd_divergence == "bullish" or of.aggression == "buyers":
-            return +5, "synthetic flow agrees with LONG"
-    else:
-        if of.cvd_divergence == "bullish" or of.aggression == "buyers":
-            return -5, f"synthetic flow opposes SHORT (cvd={of.cvd_divergence}, agg={of.aggression})"
-        if of.cvd_divergence == "bearish" or of.aggression == "sellers":
-            return +5, "synthetic flow agrees with SHORT"
-    return 0, None
-
-
-# --------------------------------------------------------------------- #
-# Confluence tier classification (Fix A in master prompt)
-# --------------------------------------------------------------------- #
-TIER1_TOKENS = (
-    "AVWAP reclaim",
-    "AVWAP rejection",
-    "MFI divergence",
-    "MFI+RSI divergence",
-    "Squeeze release",
-    "Sweep + reclaim",
-    "Volume-confirmed sweep",
-    "Failed-move reclaim",
-    "Displacement candle",
-    "Order block reclaim",
-    "FVG return",
-)
-TIER2_TOKENS = (
-    "Supertrend agreement",
-    "OI expansion",
-    "MACD bullish cross",
-    "MACD bearish cross",
-    "EMA 21/55",
-    "Structure: BOS",
-    "Structure: CHOCH",
-    "Asymmetric runway",
-    "Clean liquidity void",
-    "Trade location:",
-    "Trend stage:",
-    "Time behaviour:",
-    "Delivery phase:",
-    "Liquidation cluster",
-)
-TIER3_TOKENS = (
-    "Session:",
-    "Funding:",
-    "VWAP band: discount",
-    "VWAP band: premium",
-    "BTC alignment",
-    "RSI non-extreme",
-    "Volume divergence",
-    "Momentum",
-)
-
-
-def _tier_for(line: str) -> int:
-    for tok in TIER1_TOKENS:
-        if tok in line:
-            return 1
-    for tok in TIER2_TOKENS:
-        if tok in line:
-            return 2
-    for tok in TIER3_TOKENS:
-        if tok in line:
-            return 3
-    return 3
-
-
-def _confluence_breakdown(lines: List[str]) -> Dict[str, int]:
-    pts = {1: 0, 2: 0, 3: 0}
-    for ln in lines:
-        pts[_tier_for(ln)] += 1
-    return {
-        "tier1_count": pts[1],
-        "tier2_count": pts[2],
-        "tier3_count": pts[3],
-        "tier1_pts": pts[1] * settings.confluence_tier1_pts,
-        "tier2_pts": pts[2] * settings.confluence_tier2_pts,
-        "tier3_pts": pts[3] * settings.confluence_tier3_pts,
-        "total_pts": (
-            pts[1] * settings.confluence_tier1_pts
-            + pts[2] * settings.confluence_tier2_pts
-            + pts[3] * settings.confluence_tier3_pts
-        ),
-    }
+    if direction == "LONG" and (of.cvd_divergence == "bearish" or of.aggression == "sellers"):
+        return f"order-flow contradicts LONG (cvd={of.cvd_divergence}, agg={of.aggression})"
+    if direction == "SHORT" and (of.cvd_divergence == "bullish" or of.aggression == "buyers"):
+        return f"order-flow contradicts SHORT (cvd={of.cvd_divergence}, agg={of.aggression})"
+    return None
 
 
 # --------------------------------------------------------------------- #
@@ -340,9 +129,6 @@ def _confluences(analysis: SymbolAnalysis, direction: str) -> List[str]:
     out: List[str] = []
     if primary is None or htf is None:
         return out
-
-    price = float(primary.indicators.last_close)
-    atr = float(primary.indicators.atr) or max(price * 0.0008, 1e-9)
 
     # ------- HTF / structure / SMC ------- #
     if direction == "LONG":
@@ -378,8 +164,7 @@ def _confluences(analysis: SymbolAnalysis, direction: str) -> List[str]:
             out.append("Price reclaimed VWAP")
         if primary.smc.demand_zones:
             zone = primary.smc.demand_zones[-1]
-            if zone.bottom - atr * 0.5 <= price <= zone.top + atr * 0.5:
-                out.append(f"Retest of demand zone {zone.bottom:.4f}-{zone.top:.4f}")
+            out.append(f"Retest of demand zone {zone.bottom:.4f}-{zone.top:.4f}")
         if any(o.direction == "bull" for o in primary.smc.order_blocks[-3:]):
             out.append("Recent bullish order block in play")
         bull_fvgs = [f for f in primary.smc.fvgs if f.direction == "bull"]
@@ -431,8 +216,7 @@ def _confluences(analysis: SymbolAnalysis, direction: str) -> List[str]:
             out.append("Price lost VWAP")
         if primary.smc.supply_zones:
             zone = primary.smc.supply_zones[-1]
-            if zone.bottom - atr * 0.5 <= price <= zone.top + atr * 0.5:
-                out.append(f"Retest of supply zone {zone.bottom:.4f}-{zone.top:.4f}")
+            out.append(f"Retest of supply zone {zone.bottom:.4f}-{zone.top:.4f}")
         if any(o.direction == "bear" for o in primary.smc.order_blocks[-3:]):
             out.append("Recent bearish order block in play")
         bear_fvgs = [f for f in primary.smc.fvgs if f.direction == "bear"]
@@ -463,74 +247,13 @@ def _confluences(analysis: SymbolAnalysis, direction: str) -> List[str]:
     sess = session_for()
     if sess.session in {"london", "london_ny_overlap", "new_york"}:
         out.append(f"Session: {sess.session}")
-
-    # ------- Apex futures additions (tier-aware) ------- #
-    inds = primary.indicators
-
-    # AVWAP reclaim / rejection (tier 1)
-    for label, level in (inds.avwap_levels or {}).items():
-        if level <= 0:
-            continue
-        dist_atr = abs(price - level) / atr
-        if dist_atr > 0.8:
-            continue
-        if direction == "LONG" and price > level:
-            out.append(f"AVWAP reclaim ({label}) at {level:.6f}")
-        elif direction == "SHORT" and price < level:
-            out.append(f"AVWAP rejection ({label}) at {level:.6f}")
-
-    # VWAP σ-bands tier-3 confluence
-    if direction == "LONG" and inds.vwap_lower1 and inds.vwap_lower2 and inds.vwap_lower2 <= price <= inds.vwap_lower1:
-        out.append("VWAP band: discount (-1σ to -2σ)")
-    if direction == "SHORT" and inds.vwap_upper1 and inds.vwap_upper2 and inds.vwap_upper1 <= price <= inds.vwap_upper2:
-        out.append("VWAP band: premium (+1σ to +2σ)")
-
-    # Squeeze release in signal direction (tier 1)
-    if inds.squeeze_released == "bull" and direction == "LONG":
-        out.append("Squeeze release (BB-in-KC) bullish")
-    elif inds.squeeze_released == "bear" and direction == "SHORT":
-        out.append("Squeeze release (BB-in-KC) bearish")
-
-    # Supertrend agreement (tier 2)
-    if inds.supertrend_direction == "bull" and direction == "LONG":
-        out.append("Supertrend agreement (bull)")
-    elif inds.supertrend_direction == "bear" and direction == "SHORT":
-        out.append("Supertrend agreement (bear)")
-
-    # Supertrend flip after sweep = elevated to tier 1 textually
-    if inds.supertrend_flip and primary.smc.liquidity_sweep is not None:
-        if (direction == "LONG" and primary.smc.liquidity_sweep == "bull") or (
-            direction == "SHORT" and primary.smc.liquidity_sweep == "bear"
-        ):
-            out.append("Sweep + reclaim with Supertrend flip")
-
-    # MFI divergence (tier 1) and MFI+RSI agreement bonus
-    if inds.mfi_divergence == "bullish" and direction == "LONG":
-        if inds.rsi_div == "bullish":
-            out.append("MFI+RSI divergence (bull)")
-        else:
-            out.append("MFI divergence (bull)")
-    if inds.mfi_divergence == "bearish" and direction == "SHORT":
-        if inds.rsi_div == "bearish":
-            out.append("MFI+RSI divergence (bear)")
-        else:
-            out.append("MFI divergence (bear)")
-
-    # Volume-confirmed sweep (tier 1)
-    if inds.rvol >= settings.sweep_rvol_confirm and primary.smc.liquidity_sweep is not None:
-        if (direction == "LONG" and primary.smc.liquidity_sweep == "bull") or (
-            direction == "SHORT" and primary.smc.liquidity_sweep == "bear"
-        ):
-            out.append(f"Volume-confirmed sweep (RVOL {inds.rvol:.2f})")
     return out
 
 
 # --------------------------------------------------------------------- #
 # Direction proposal
 # --------------------------------------------------------------------- #
-def _propose_direction_with_note(
-    analysis: SymbolAnalysis, *, relax_htf: bool = False, relax_edge: bool = False
-) -> tuple[Optional[str], str]:
+def _propose_direction_with_note(analysis: SymbolAnalysis) -> tuple[Optional[str], str]:
     """Return (direction or None, human note — empty when direction is set)."""
     primary = analysis.primary_tf()
     if primary is None:
@@ -538,17 +261,17 @@ def _propose_direction_with_note(
 
     score = analysis.weighted_score
     htf_bias = analysis.htf_bias
-    edge = 0.22 if relax_edge else 0.35
+    edge = 0.35
 
     if score >= edge:
-        if settings.htf_trend_required and not relax_htf and htf_bias not in {"bullish", "neutral"}:
+        if settings.htf_trend_required and htf_bias not in {"bullish", "neutral"}:
             return None, (
                 f"Edge favors LONG (weighted score {score:+.3f}) but HTF bias is {htf_bias}; "
                 "HTF_TREND_REQUIRED=true blocks counter-trend longs."
             )
         return "LONG", ""
     if score <= -edge:
-        if settings.htf_trend_required and not relax_htf and htf_bias not in {"bearish", "neutral"}:
+        if settings.htf_trend_required and htf_bias not in {"bearish", "neutral"}:
             return None, (
                 f"Edge favors SHORT (weighted score {score:+.3f}) but HTF bias is {htf_bias}; "
                 "HTF_TREND_REQUIRED=true blocks counter-trend shorts."
@@ -693,11 +416,8 @@ async def generate_signal(
     use_ai: bool = True,
     *,
     audit: Optional[List[Dict[str, Any]]] = None,
-    as_of: Optional[datetime] = None,
 ) -> Optional[GeneratedSignal]:
     primary = analysis.primary_tf()
-    x = extras or {}
-    apex_bt = bool(x.get("apex_backtest"))
     if primary is None:
         _audit_append(
             audit,
@@ -714,7 +434,7 @@ async def generate_signal(
         timeframe=primary.timeframe,
     )
 
-    direction, dir_note = _propose_direction_with_note(analysis, relax_htf=apex_bt, relax_edge=apex_bt)
+    direction, dir_note = _propose_direction_with_note(analysis)
     if direction is None:
         _audit_append(
             audit,
@@ -735,65 +455,13 @@ async def generate_signal(
         htf_bias=analysis.htf_bias,
     )
 
-    # Weighted multi-TF regime vote (replaces single-TF veto, Fix B)
-    regime_veto, regime_vote = _regime_gate(analysis, direction)
-    if regime_veto:
-        if apex_bt:
-            _audit_append(
-                audit,
-                stage="regime",
-                ok=True,
-                detail=f"bypassed for replay — would veto: {regime_veto}",
-                regime_vote=regime_vote,
-            )
-        else:
-            log.debug("Reject %s %s — %s", analysis.symbol, direction, regime_veto)
-            _audit_append(
-                audit,
-                stage="regime",
-                ok=False,
-                detail=regime_veto,
-                regime_vote=regime_vote,
-            )
-            return None
-    else:
-        _audit_append(
-            audit,
-            stage="regime",
-            ok=True,
-            detail=f"weighted vote {regime_vote['total']:+.1f} ≥ MIN_REGIME_VOTE {settings.min_regime_vote:+.1f}",
-            regime_vote=regime_vote,
-        )
-
-    simple_gates: List[tuple[str, Any]] = [("premium_discount", _pd_gate)]
-    if apex_bt:
-        _audit_append(
-            audit,
-            stage="false_breakout",
-            ok=True,
-            detail="skipped (apex_backtest replay — thin-volume / fake-breakout gate not applied)",
-        )
-        _audit_append(
-            audit,
-            stage="mfi_extreme",
-            ok=True,
-            detail="skipped (apex_backtest replay — live still enforces MFI extremes)",
-        )
-        _audit_append(
-            audit,
-            stage="entry_tf_squeeze",
-            ok=True,
-            detail="skipped (apex_backtest replay)",
-        )
-    else:
-        simple_gates.extend(
-            [
-                ("false_breakout", _false_breakout_gate),
-                ("mfi_extreme", _mfi_extreme_gate),
-                ("entry_tf_squeeze", _entry_tf_squeeze_gate),
-            ]
-        )
-    for gate_name, gate_fn in simple_gates:
+    hard_gates: tuple[tuple[str, Any], ...] = (
+        ("regime", _regime_gate),
+        ("premium_discount", _pd_gate),
+        ("false_breakout", _false_breakout_gate),
+        ("order_flow", _order_flow_gate),
+    )
+    for gate_name, gate_fn in hard_gates:
         veto = gate_fn(analysis, direction)
         if veto:
             log.debug("Reject %s %s — %s", analysis.symbol, direction, veto)
@@ -801,64 +469,37 @@ async def generate_signal(
             return None
         _audit_append(audit, stage=gate_name, ok=True, detail="passed")
 
-    # Session / news clock guards (RR-4/5) — skipped in apex_backtest replay so
-    # historical bars are not vetoed by *current* session logic noise.
-    if not apex_bt:
-        sog = session_open_guard(as_of)
-        if sog.blocked:
-            log.debug("Reject %s %s — %s", analysis.symbol, direction, sog.reason)
-            _audit_append(audit, stage="session_open_guard", ok=False, detail=sog.reason, flag=sog.flag)
-            return None
-        _audit_append(audit, stage="session_open_guard", ok=True, detail=sog.reason)
-
-        nwg = news_window_guard(as_of)
-        if nwg.blocked:
-            log.debug("Reject %s %s — %s", analysis.symbol, direction, nwg.reason)
-            _audit_append(audit, stage="news_window_guard", ok=False, detail=nwg.reason, flag=nwg.flag)
-            return None
-        _audit_append(audit, stage="news_window_guard", ok=True, detail=nwg.reason)
-    else:
-        _audit_append(
-            audit,
-            stage="session_news_guards",
-            ok=True,
-            detail="skipped (apex_backtest replay — use live mode for RR-4/RR-5 gates)",
-        )
-
-    fng = x.get("fear_greed")
+    fng = (extras or {}).get("fear_greed") if extras else None
     news = evaluate_news_filter(primary.df, fear_greed_value=fng)
-    if news.paused and not apex_bt:
+    if news.paused:
         log.debug("Reject %s %s — news filter: %s", analysis.symbol, direction, news.reason)
         _audit_append(audit, stage="news_filter", ok=False, detail=news.reason)
         return None
-    if news.paused and apex_bt:
-        _audit_append(
-            audit,
-            stage="news_filter",
-            ok=True,
-            detail=f"ATR-spike pause relaxed for replay — {news.reason}",
-            confidence_adjust=news.confidence_adjust,
-        )
-    else:
-        _audit_append(
-            audit,
-            stage="news_filter",
-            ok=True,
-            detail="passed",
-            confidence_adjust=news.confidence_adjust,
-        )
-
-    corr = correlation.alignment_for(analysis.symbol, direction)
-    # Fix C: BTC is never a hard veto; we treat it as a confidence modifier.
     _audit_append(
         audit,
-        stage="btc_correlation",
+        stage="news_filter",
         ok=True,
-        detail=str(corr.get("reason", "n/a")),
-        rho=corr.get("rho"),
-        alignment=corr.get("alignment"),
+        detail="passed",
+        confidence_adjust=news.confidence_adjust,
+    )
+
+    corr = correlation.alignment_for(analysis.symbol, direction)
+    if not corr["allowed"]:
+        log.debug("Reject %s %s — %s", analysis.symbol, direction, corr["reason"])
+        _audit_append(
+            audit,
+            stage="btc_eth_alignment",
+            ok=False,
+            detail=str(corr.get("reason", "blocked")),
+            confidence_adjust=corr.get("confidence_adjust"),
+        )
+        return None
+    _audit_append(
+        audit,
+        stage="btc_eth_alignment",
+        ok=True,
+        detail=str(corr.get("reason", "aligned")),
         confidence_adjust=corr.get("confidence_adjust"),
-        confidence_multiplier=corr.get("confidence_multiplier"),
     )
 
     plan = build_trade_plan(
@@ -893,31 +534,14 @@ async def generate_signal(
     )
 
     confluences = _confluences(analysis, direction)
-    # Soft order-flow modifier (Fix D) — captured here so its line appears
-    # alongside the tier-3 lines for transparency before grading.
-    of_delta, of_note = _order_flow_modifier(analysis, direction)
-    if of_note:
-        confluences.append(f"Order flow note: {of_note}")
-    breakdown = _confluence_breakdown(confluences)
-    min_pts = settings.min_confluence_points
-    min_t1 = settings.min_confluence_tier1
-    if apex_bt:
-        min_pts = max(6, settings.min_confluence_points - 4)
-        min_t1 = max(1, settings.min_confluence_tier1 - 1)
-    if breakdown["total_pts"] < min_pts or breakdown["tier1_count"] < min_t1:
+    n_conf = len(confluences)
+    if n_conf < 4:
         _audit_append(
             audit,
             stage="confluence_stacking",
             ok=False,
-            detail=(
-                f"Weighted confluence {breakdown['total_pts']} pts "
-                f"(tier1={breakdown['tier1_count']}, tier2={breakdown['tier2_count']}, "
-                f"tier3={breakdown['tier3_count']}) below "
-                f"required {min_pts} pts / tier1≥{min_t1} "
-                f"(live MIN_CONFLUENCE_POINTS={settings.min_confluence_points}, "
-                f"MIN_CONFLUENCE_TIER1={settings.min_confluence_tier1})."
-            ),
-            breakdown=breakdown,
+            detail=f"Need ≥ 4 independent checklist hits; got {n_conf}.",
+            count=n_conf,
             confluences=confluences[:30],
         )
         return None
@@ -925,18 +549,14 @@ async def generate_signal(
         audit,
         stage="confluence_stacking",
         ok=True,
-        detail=(
-            f"Weighted confluence {breakdown['total_pts']} pts "
-            f"(t1={breakdown['tier1_count']}, t2={breakdown['tier2_count']}, "
-            f"t3={breakdown['tier3_count']}) — meets gates."
-        ),
-        breakdown=breakdown,
+        detail=f"{n_conf} checklist items before execution extras.",
+        count=n_conf,
         confluences=confluences[:30],
     )
 
-    fr = x.get("funding_rate")
-    oi = x.get("open_interest")
-    prev_oi = x.get("prev_open_interest")
+    fr = (extras or {}).get("funding_rate")
+    oi = (extras or {}).get("open_interest")
+    prev_oi = (extras or {}).get("prev_open_interest")
 
     location = evaluate_trade_location(
         direction,
@@ -979,42 +599,6 @@ async def generate_signal(
         nearest_target_price=nearest_target,
     )
 
-    # Manipulation veto (Fix E in master prompt). Requires all three:
-    # phase=manipulation w/ confidence ≥ hard-veto threshold, NO sweep reclaim,
-    # AND a retail-trap pattern co-confirmed. Anything weaker is just a flag.
-    manip_conf = (
-        primary.delivery_phase.confidence
-        if primary.delivery_phase.phase == "manipulation"
-        else 0.0
-    )
-    has_reclaim = bool(getattr(refinement, "reclaim", False))
-    trap_present = (
-        retail_trap.breakout_chase or retail_trap.panic_spike or retail_trap.late_entry
-    )
-    if (
-        not apex_bt
-        and manip_conf >= settings.manipulation_hard_veto_confidence
-        and not has_reclaim
-        and trap_present
-    ):
-        veto = (
-            f"manipulation veto: confidence {manip_conf:.2f} ≥ "
-            f"{settings.manipulation_hard_veto_confidence:.2f}, no sweep reclaim, "
-            "retail-trap confirmed"
-        )
-        log.debug("Reject %s %s — %s", analysis.symbol, direction, veto)
-        _audit_append(audit, stage="manipulation_veto", ok=False, detail=veto)
-        return None
-    _audit_append(
-        audit,
-        stage="manipulation_veto",
-        ok=True,
-        detail=(
-            f"manip_conf={manip_conf:.2f} (veto needs ≥{settings.manipulation_hard_veto_confidence:.2f} "
-            f"+ no reclaim + trap)"
-        ),
-    )
-
     skip, skip_reason = smart_skip_check(
         direction,
         location,
@@ -1028,7 +612,7 @@ async def generate_signal(
         min_runway_atr=settings.min_runway_atr,
         require_refinement=settings.require_entry_refinement,
     )
-    if skip and not apex_bt:
+    if skip:
         log.debug("Reject %s %s — %s", analysis.symbol, direction, skip_reason)
         _audit_append(
             audit,
@@ -1037,15 +621,7 @@ async def generate_signal(
             detail=str(skip_reason or "smart skip veto"),
         )
         return None
-    if skip and apex_bt:
-        _audit_append(
-            audit,
-            stage="smart_skip",
-            ok=True,
-            detail=f"bypassed for replay — would skip: {skip_reason}",
-        )
-    else:
-        _audit_append(audit, stage="smart_skip", ok=True, detail="passed")
+    _audit_append(audit, stage="smart_skip", ok=True, detail="passed")
 
     eq = compute_execution_quality(
         direction,
@@ -1058,21 +634,18 @@ async def generate_signal(
         retail_trap,
         lmap,
     )
-    min_eq = float(settings.min_execution_quality)
-    if apex_bt:
-        min_eq = min(48.0, settings.min_execution_quality * 0.72)
-    if eq.score < min_eq:
+    if eq.score < settings.min_execution_quality:
         log.debug(
             "Reject %s %s — execution quality %.1f < %.1f",
-            analysis.symbol, direction, eq.score, min_eq,
+            analysis.symbol, direction, eq.score, settings.min_execution_quality,
         )
         _audit_append(
             audit,
             stage="execution_quality",
             ok=False,
-            detail=f"Composite execution score {eq.score:.1f} < gate {min_eq:.1f} (live MIN_EXECUTION_QUALITY={settings.min_execution_quality})",
+            detail=f"Composite execution score {eq.score:.1f} < MIN_EXECUTION_QUALITY {settings.min_execution_quality}",
             score=round(eq.score, 2),
-            min_execution_quality=min_eq,
+            min_execution_quality=settings.min_execution_quality,
         )
         return None
     _audit_append(
@@ -1134,43 +707,6 @@ async def generate_signal(
         confluences.append(f"Funding: {deriv.funding_label} ({deriv.funding_bias})")
     if deriv.oi_signal != "neutral":
         confluences.append(f"OI: {deriv.oi_signal}")
-
-    # OI rate-of-change confluences + flags (Section 1 #6)
-    oi_roc_fast = (extras or {}).get("oi_roc_fast")
-    oi_roc_slow = (extras or {}).get("oi_roc_slow")
-    flags: List[str] = []
-    if oi_roc_fast is not None and price_delta_pct is not None:
-        if direction == "LONG" and price_delta_pct > 0 and oi_roc_fast > 2.0:
-            confluences.append(f"OI expansion (bull) +{oi_roc_fast:.2f}%")
-        elif direction == "SHORT" and price_delta_pct < 0 and oi_roc_fast > 2.0:
-            confluences.append(f"OI expansion (bear) +{oi_roc_fast:.2f}%")
-        elif direction == "LONG" and price_delta_pct > 0 and oi_roc_fast < -2.0:
-            flags.append("short_cover_rally")
-            deriv_adjust -= 8  # -8 confidence pts on short-cover rally
-        elif direction == "SHORT" and price_delta_pct < 0 and oi_roc_fast < -2.0:
-            flags.append("long_liquidation_move")
-    if oi_roc_fast is not None and oi_roc_fast > 5.0:
-        flags.append("oi_spike")
-
-    # BTC alignment tier-3 line + rho-based confidence multiplier
-    if corr.get("alignment") == "aligned_high_rho":
-        confluences.append(f"BTC alignment ρ={corr.get('rho', 0):.2f}")
-    if corr.get("alignment") == "opposed_high_rho":
-        flags.append("btc_opposes_high_rho")
-    elif corr.get("alignment") == "opposed_mid_rho":
-        flags.append("btc_opposes_mid_rho")
-
-    # Apex thin-volume / squeeze / supertrend conflict flags
-    if primary.indicators.rvol and primary.indicators.rvol < settings.thin_volume_rvol:
-        flags.append("thin_volume_caution")
-    if primary.indicators.squeeze_on:
-        flags.append("entry_tf_in_squeeze")
-    if direction == "LONG" and primary.indicators.supertrend_direction == "bear":
-        flags.append("supertrend_conflict")
-    if direction == "SHORT" and primary.indicators.supertrend_direction == "bull":
-        flags.append("supertrend_conflict")
-    if manip_conf > 0.75:
-        flags.append("manipulation_phase_caution")
 
     # ----------------- AI verdict ----------------- #
     ai_result: Optional[AIResult] = None
@@ -1247,45 +783,26 @@ async def generate_signal(
         plan,
         confluences,
         ai_result,
-        correlation_adjust=int(corr.get("confidence_adjust") or 0),
+        correlation_adjust=corr["confidence_adjust"],
         session_adjust=session_adjust,
         derivatives_adjust=deriv_adjust,
         news_adjust=news.confidence_adjust,
     )
-    raw_confidence += of_delta  # soft order-flow ±5 (Fix D)
-    if "thin_volume_caution" in flags:
-        eq.score = max(0.0, eq.score - 15.0)  # RVOL < 0.7 entry haircut
-    if "supertrend_conflict" in flags:
-        raw_confidence *= 0.90  # 10% directional haircut
-    # Soft VWAP-band premium/discount modifier (replaces hard binary)
-    price_now = primary.indicators.last_close
-    if direction == "LONG" and primary.indicators.vwap_upper1 and primary.indicators.vwap_upper2:
-        if primary.indicators.vwap_upper1 <= price_now < primary.indicators.vwap_upper2:
-            raw_confidence *= 0.88  # -12% premium haircut
-    if direction == "SHORT" and primary.indicators.vwap_lower1 and primary.indicators.vwap_lower2:
-        if primary.indicators.vwap_lower2 < price_now <= primary.indicators.vwap_lower1:
-            raw_confidence *= 0.88
-    # Rho-aware BTC multiplier
-    mult = float(corr.get("confidence_multiplier") or 1.0)
-    raw_confidence *= mult
     confidence = max(0.0, min(100.0, 0.65 * raw_confidence + 0.35 * eq.score))
 
-    min_conf = float(settings.min_confidence)
-    if apex_bt:
-        min_conf = min(68.0, settings.min_confidence - 15.0)
-    if confidence < min_conf:
-        log.debug("Reject %s %s — confidence %.1f < %.1f", analysis.symbol, direction, confidence, min_conf)
+    if confidence < settings.min_confidence:
+        log.debug("Reject %s %s — confidence %.1f < %.1f", analysis.symbol, direction, confidence, settings.min_confidence)
         _audit_append(
             audit,
             stage="confidence",
             ok=False,
             detail=(
-                f"Blended confidence {confidence:.1f}% < gate {min_conf:.1f}% (live MIN_CONFIDENCE={settings.min_confidence}%) "
+                f"Blended confidence {confidence:.1f}% < MIN_CONFIDENCE {settings.min_confidence}% "
                 f"(heuristic {raw_confidence:.1f}% ×0.65 + execution {eq.score:.1f}% ×0.35)."
             ),
             confidence=round(confidence, 2),
             raw_confidence=round(raw_confidence, 2),
-            min_confidence=min_conf,
+            min_confidence=settings.min_confidence,
             execution_quality=round(eq.score, 2),
         )
         return None
@@ -1295,7 +812,7 @@ async def generate_signal(
         ok=True,
         detail=(
             f"Blended {confidence:.1f}% (heuristic {raw_confidence:.1f}% + execution quality); "
-            f"gate ≥ {min_conf:.1f}%."
+            f"gate ≥ {settings.min_confidence}%."
         ),
         confidence=round(confidence, 2),
         raw_confidence=round(raw_confidence, 2),
@@ -1343,10 +860,8 @@ async def generate_signal(
     else:
         grade = ai_grade if grade_rank(ai_grade) >= grade_rank(deterministic) else deterministic
 
-    # Hard grade gate — publish only S / A+ (configurable); replay uses "B" floor.
+    # Hard grade gate — publish only S / A+ (configurable)
     min_grade = settings.min_setup_grade.upper().strip()
-    if apex_bt:
-        min_grade = "B"
     if grade_rank(grade) < grade_rank(min_grade):
         log.debug("Reject %s %s — grade %s < %s", analysis.symbol, direction, grade, min_grade)
         _audit_append(
@@ -1411,18 +926,6 @@ async def generate_signal(
         "liquidation_map": lmap.as_dict(),
     }
 
-    squeeze_state: Dict[str, str] = {}
-    for tf, ta in analysis.timeframes.items():
-        i = ta.indicators
-        if i.squeeze_released:
-            squeeze_state[tf] = f"releasing_{i.squeeze_released}"
-        elif i.squeeze_on:
-            squeeze_state[tf] = "on"
-        else:
-            squeeze_state[tf] = "off"
-
-    avwap_for_signal: Dict[str, float] = dict(primary.indicators.avwap_levels or {})
-
     return GeneratedSignal(
         symbol=analysis.symbol,
         timeframe=primary.timeframe,
@@ -1446,20 +949,4 @@ async def generate_signal(
         asymmetry_ratio=round(asymmetry.ratio, 3) if asymmetry.ratio is not None else 0.0,
         delivery_phase=primary.delivery_phase.phase,
         trend_stage=primary.trend_maturity.stage,
-        rvol=round(float(primary.indicators.rvol), 3),
-        mfi=round(float(primary.indicators.mfi), 2),
-        mfi_divergence=primary.indicators.mfi_divergence,
-        squeeze_state=squeeze_state,
-        avwap_levels=avwap_for_signal,
-        vwap_band_position=primary.indicators.vwap_band_position,
-        oi_roc_fast=oi_roc_fast,
-        oi_roc_slow=oi_roc_slow,
-        btc_correlation_24h=corr.get("rho"),
-        regime_vote_score=float(regime_vote.get("total", 0.0)),
-        confluence_breakdown=breakdown,
-        rr_at_tp1=plan.rr_tp1,
-        rr_at_tp2=plan.rr_tp2,
-        rr_at_tp3=plan.rr_tp3,
-        session_pnl_guard=float((extras or {}).get("session_pnl_pct", 0.0)),
-        flags=flags,
     )

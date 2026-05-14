@@ -35,10 +35,8 @@ from ..analysis.correlation import correlation
 from ..analysis.multi_tf import analyze_symbol
 from ..config import settings
 from ..data.exchange import market_data
-from ..models.database import SessionLocal
 from ..models.signal import SignalDirection
 from ..utils.logger import get_logger
-from .guards import daily_loss_guard
 from .broadcast import broadcaster
 from .signal_engine import generate_signal
 from .signal_manager import compute_stats, persist_signal, update_active_signals
@@ -57,10 +55,6 @@ class Scanner:
         # Cache of prior open-interest per symbol so derivatives.interpret can
         # see the *delta* not just the absolute value.
         self._prev_oi: Dict[str, float] = {}
-        # Rolling OI history per symbol (max 30 ticks) for OI ROC fast/slow.
-        self._oi_history: Dict[str, List[float]] = {}
-        # Cached BTC hourly closes for 24h Pearson correlation.
-        self._btc_hourly_returns: Optional[List[float]] = None
 
     @property
     def running(self) -> bool:
@@ -131,20 +125,6 @@ class Scanner:
         sem = asyncio.Semaphore(settings.max_concurrent_scans)
         results: List[Dict[str, Any]] = []
 
-        # Compute rolling 24h BTC return series once per tick for ρ calc.
-        await self._refresh_btc_returns()
-
-        # Daily loss halt — when triggered we still scan (for overview metrics
-        # and lifecycle management), but new signals are suppressed.
-        publish_halted = False
-        session_pnl_pct = 0.0
-        try:
-            async with SessionLocal() as session:
-                dlg, session_pnl_pct = await daily_loss_guard(session)
-            publish_halted = dlg.blocked
-        except Exception as exc:
-            log.debug("daily_loss_guard failed: %s", exc)
-
         async def worker(sym: str) -> None:
             async with sem:
                 try:
@@ -163,14 +143,6 @@ class Scanner:
                             if prev is not None:
                                 extras["prev_open_interest"] = prev
                             self._prev_oi[sym] = oi
-                            hist = self._oi_history.setdefault(sym, [])
-                            hist.append(float(oi))
-                            if len(hist) > 30:
-                                del hist[: len(hist) - 30]
-                            if len(hist) >= 6 and hist[-6] > 0:
-                                extras["oi_roc_fast"] = (hist[-1] - hist[-6]) / hist[-6] * 100.0
-                            if len(hist) >= 21 and hist[-21] > 0:
-                                extras["oi_roc_slow"] = (hist[-1] - hist[-21]) / hist[-21] * 100.0
                     # 10-bar price delta % to evaluate OI behavior context
                     primary = analysis.primary_tf()
                     if primary is not None and len(primary.df) >= 11:
@@ -178,20 +150,6 @@ class Scanner:
                         c1 = float(primary.df["close"].iloc[-1])
                         if c0:
                             extras["price_delta_pct"] = (c1 - c0) / c0 * 100.0
-                    rho = self._symbol_btc_rho(sym, analysis)
-                    if rho is not None:
-                        correlation.symbol_rho[sym] = rho
-                    extras["session_pnl_pct"] = session_pnl_pct
-                    if publish_halted:
-                        results.append({
-                            "symbol": sym,
-                            "score": analysis.weighted_score,
-                            "htf_bias": analysis.htf_bias,
-                            "atr_pct": analysis.atr_pct,
-                            "price": analysis.last_price,
-                            "funding_rate": extras.get("funding_rate"),
-                        })
-                        return
                     signal = await generate_signal(analysis, extras=extras)
                     if signal is not None:
                         saved = await persist_signal(signal)
@@ -306,49 +264,6 @@ class Scanner:
             log.debug("ETH correlation refresh failed: %s", exc)
 
         correlation.updated_at = datetime.now(timezone.utc)
-
-    async def _refresh_btc_returns(self) -> None:
-        """Cache last ~24h BTC hourly returns for symbol-vs-BTC ρ calc."""
-        try:
-            df = await market_data.fetch_ohlcv("BTC/USDT", timeframe="1h", limit=30)
-            if df is None or len(df) < 5:
-                self._btc_hourly_returns = None
-                return
-            returns = df["close"].pct_change().dropna().tail(24).tolist()
-            self._btc_hourly_returns = [float(x) for x in returns]
-        except Exception as exc:
-            log.debug("BTC hourly refresh failed: %s", exc)
-            self._btc_hourly_returns = None
-
-    def _symbol_btc_rho(self, symbol: str, analysis: Any) -> Optional[float]:
-        """Pearson ρ between symbol's last ~24 hourly returns and BTC's."""
-        if symbol.startswith("BTC/") or not self._btc_hourly_returns:
-            return None
-        # Pull the 1h TF if present, else best available high TF.
-        ta = analysis.timeframes.get("1h")
-        if ta is None:
-            order = sorted(analysis.timeframes.keys())
-            ta = analysis.timeframes.get(order[-1]) if order else None
-        if ta is None:
-            return None
-        try:
-            closes = ta.df["close"].pct_change().dropna().tail(len(self._btc_hourly_returns)).tolist()
-        except Exception:
-            return None
-        n = min(len(closes), len(self._btc_hourly_returns))
-        if n < 6:
-            return None
-        x = closes[-n:]
-        y = self._btc_hourly_returns[-n:]
-        mean_x = sum(x) / n
-        mean_y = sum(y) / n
-        num = sum((xi - mean_x) * (yi - mean_y) for xi, yi in zip(x, y))
-        den_x = sum((xi - mean_x) ** 2 for xi in x) ** 0.5
-        den_y = sum((yi - mean_y) ** 2 for yi in y) ** 0.5
-        den = den_x * den_y
-        if den <= 0:
-            return None
-        return max(-1.0, min(1.0, num / den))
 
     # Snapshots for REST API
     def snapshot(self) -> Dict[str, Any]:

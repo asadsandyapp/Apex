@@ -176,50 +176,5 @@ class Settings:
     # --- HTTP / Networking ---
     http_timeout_seconds: float = _env_float("HTTP_TIMEOUT_SECONDS", 20.0)
 
-    # --- Apex futures additions ------------------------------------- #
-    # Confluence tier weights (Section 1 + Fix A in master prompt)
-    confluence_tier1_pts: int = _env_int("CONFLUENCE_TIER1_PTS", 3)
-    confluence_tier2_pts: int = _env_int("CONFLUENCE_TIER2_PTS", 2)
-    confluence_tier3_pts: int = _env_int("CONFLUENCE_TIER3_PTS", 1)
-    min_confluence_points: int = _env_int("MIN_CONFLUENCE_POINTS", 12)
-    min_confluence_tier1: int = _env_int("MIN_CONFLUENCE_TIER1", 2)
-
-    # Regime weighted multi-TF vote (Fix B). Score per regime label.
-    min_regime_vote: float = _env_float("MIN_REGIME_VOTE", -2.0)
-
-    # Volume / squeeze gates (Section 1 indicators 3 + 5)
-    breakout_min_rvol: float = _env_float("BREAKOUT_MIN_RVOL", 1.5)
-    thin_volume_rvol: float = _env_float("THIN_VOLUME_RVOL", 0.7)
-    sweep_rvol_confirm: float = _env_float("SWEEP_RVOL_CONFIRM", 2.0)
-    block_on_entry_tf_squeeze: bool = _env_bool("BLOCK_ON_ENTRY_TF_SQUEEZE", True)
-
-    # MFI extreme blocks (Section 1 indicator 7)
-    mfi_overbought: float = _env_float("MFI_OVERBOUGHT", 80.0)
-    mfi_oversold: float = _env_float("MFI_OVERSOLD", 20.0)
-
-    # Supertrend SL alternative (Section 1 indicator 4)
-    use_supertrend_sl: bool = _env_bool("USE_SUPERTREND_SL", True)
-    min_sl_atr_units: float = _env_float("MIN_SL_ATR_UNITS", 0.3)
-
-    # RR ladder (Section 4)
-    rr_tp1: float = _env_float("RR_TP1", 3.0)
-    rr_tp2: float = _env_float("RR_TP2", 5.0)
-    rr_tp3: float = _env_float("RR_TP3", 8.0)
-
-    # Session-open and news guards (Section 4 RR-4 / RR-5 / RR-6)
-    session_open_blackout_minutes: int = _env_int("SESSION_OPEN_BLACKOUT_MIN", 5)
-    block_on_session_open: bool = _env_bool("BLOCK_ON_SESSION_OPEN", True)
-    news_window_minutes: int = _env_int("NEWS_WINDOW_MIN", 15)
-    news_event_iso_times: List[str] = field(
-        default_factory=lambda: _env_list("NEWS_EVENT_ISO_TIMES", [])
-    )
-    daily_loss_halt_pct: float = _env_float("DAILY_LOSS_HALT_PCT", 2.0)
-    enable_daily_loss_halt: bool = _env_bool("ENABLE_DAILY_LOSS_HALT", True)
-
-    # Manipulation veto strictness (Fix E)
-    manipulation_hard_veto_confidence: float = _env_float(
-        "MANIPULATION_HARD_VETO_CONFIDENCE", 0.90
-    )
-
 
 settings = Settings()

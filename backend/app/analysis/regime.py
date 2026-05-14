@@ -9,7 +9,7 @@ Classifies the current state of a market into one of:
     compression     Volatility bottoming out. Squeeze precondition.
     expansion       Volatility leaving compression; breakouts allowed.
     high_volatility ATR percentile extreme; reduce confidence.
-    low_liquidity   Recent *closed* bar volume weak vs trailing mean; reject signals.
+    low_liquidity   Volume below historical floor; reject signals.
 
 The classifier is deterministic and uses only OHLCV. It returns multi-label
 flags too, because reality is rarely a single regime — a market can be both
@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, asdict
 from typing import Dict, List
 
+import numpy as np
 import pandas as pd
 
 from .indicators import atr, bollinger
@@ -35,7 +36,7 @@ class RegimeSnapshot:
     bb_width: float
     bb_width_percentile: float
     range_efficiency: float    # |close[-1]-close[-N]| / sum(|close.diff|) — directional purity
-    volume_ratio: float        # recent closed-bar vol vs trailing mean (see _volume_ratio_vs_mean)
+    volume_ratio: float        # last bar vol / 50-bar mean
     allow_breakout: bool       # convenience flag for the signal engine
     allow_reversion: bool
     notes: List[str]
@@ -49,29 +50,6 @@ def _percentile(series: pd.Series, value: float) -> float:
     if len(s) < 5:
         return 50.0
     return float((s <= value).mean() * 100.0)
-
-
-def _volume_ratio_vs_mean(vol: pd.Series) -> tuple[float, str]:
-    """
-    Compare recent *closed* bar volume to the trailing mean.
-
-    The last row from REST ``fetchOHLCV`` is often still forming; using it as
-    ``last_vol`` produced false ``low_liquidity`` (tiny partial bar vs full bars).
-    We exclude the final row and use the median of the last 3 closed bars as
-    the "current" liquidity proxy vs mean of all closed rows in the window.
-    """
-    if len(vol) < 2:
-        last_v = float(vol.iloc[-1])
-        mean_v = float(vol.mean()) or 1e-9
-        return last_v / mean_v, f"partial window vol {last_v / mean_v:.2f}x mean (n={len(vol)})"
-
-    closed = vol.iloc[:-1]
-    mean_v = float(closed.mean()) or 1e-9
-    tail = closed.iloc[-3:] if len(closed) >= 3 else closed
-    last_v = float(tail.median())
-    ratio = last_v / mean_v
-    note = f"closed-bar median(last {len(tail)}) vol {ratio:.2f}x mean of prior closed bars"
-    return ratio, note
 
 
 def detect_regime(df: pd.DataFrame, lookback_eff: int = 20) -> RegimeSnapshot:
@@ -109,7 +87,9 @@ def detect_regime(df: pd.DataFrame, lookback_eff: int = 20) -> RegimeSnapshot:
     range_eff = net_move / sum_move
 
     vol = df["volume"].tail(50)
-    volume_ratio, vol_note = _volume_ratio_vs_mean(vol)
+    last_vol = float(vol.iloc[-1])
+    mean_vol = float(vol.mean()) or 1e-9
+    volume_ratio = last_vol / mean_vol
 
     labels: List[str] = []
     notes: List[str] = []
@@ -137,7 +117,7 @@ def detect_regime(df: pd.DataFrame, lookback_eff: int = 20) -> RegimeSnapshot:
 
     if volume_ratio < 0.4:
         labels.append("low_liquidity")
-        notes.append(vol_note)
+        notes.append(f"last bar volume {volume_ratio:.2f}x mean")
 
     if not labels:
         labels.append("range_bound")

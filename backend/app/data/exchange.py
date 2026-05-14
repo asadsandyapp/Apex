@@ -186,15 +186,10 @@ class MarketData:
         timeframe: str = "1h",
         limit: int = 300,
         exchange: Optional[str] = None,
-        *,
-        since_ms: Optional[int] = None,
     ) -> Optional[pd.DataFrame]:
         """
         Fetch OHLCV from the requested exchange (or auto-fallback). Returns a
         DataFrame indexed by UTC timestamp with columns: open, high, low, close, volume.
-
-        ``since_ms`` is the candle-open time in milliseconds (UTC), inclusive — used by
-        backtests to page backward through shallow timeframes without changing live callers.
         """
         tf = normalize_tf(timeframe)
         order = [exchange] if exchange else self._exchange_order
@@ -206,7 +201,7 @@ class MarketData:
             try:
                 if not ex.has.get("fetchOHLCV", True):
                     continue
-                raw = await ex.fetch_ohlcv(symbol, timeframe=tf, since=since_ms, limit=limit)
+                raw = await ex.fetch_ohlcv(symbol, timeframe=tf, limit=limit)
                 if not raw or len(raw) < 30:
                     continue
                 df = pd.DataFrame(raw, columns=["ts", "open", "high", "low", "close", "volume"])
@@ -218,15 +213,7 @@ class MarketData:
                 continue
             except Exception as exc:
                 last_exc = exc
-                log.debug(
-                    "fetch_ohlcv(%s,%s,limit=%s,since_ms=%s) failed on %s: %s",
-                    symbol,
-                    tf,
-                    limit,
-                    since_ms,
-                    name,
-                    exc,
-                )
+                log.debug("fetch_ohlcv(%s,%s,%s) failed on %s: %s", symbol, tf, limit, name, exc)
                 continue
         if last_exc is not None:
             log.debug("fetch_ohlcv: all exchanges failed for %s %s", symbol, tf)

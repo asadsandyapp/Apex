@@ -79,7 +79,6 @@ async def root() -> dict:
             "active": "/api/signals/active",
             "analyze": "/api/analyze/{symbol}",
             "backtest": "/api/backtest/{symbol}",
-            "backtest_portfolio": "/api/backtest/portfolio",
             "stats": "/api/stats",
         },
     }

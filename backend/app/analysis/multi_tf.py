@@ -170,22 +170,7 @@ class SymbolAnalysis:
         order = sorted(self.timeframes.keys(), key=lambda tf: TF_WEIGHTS.get(tf, 1.0))
         return self.timeframes[order[-1]] if order else None
 
-    def regime_gate_tf(self) -> Optional[TFAnalysis]:
-        """
-        Timeframe for regime / liquidity hard-gate.
-
-        Prefers **higher** TFs (4h → 1h → …) so volume-based ``low_liquidity`` and
-        regime labels reflect broader participation, not only the entry chart.
-        Falls back to :meth:`primary_tf` if the ladder is short (e.g. 5m+15m only).
-        """
-        pref = ("4h", "1h", "2h", "6h", "12h", "1d", "1w", "30m", "15m", "5m", "3m", "1m")
-        for tf in pref:
-            if tf in self.timeframes:
-                return self.timeframes[tf]
-        return self.primary_tf()
-
     def as_dict(self) -> dict:
-        gate_tf = self.regime_gate_tf()
         return {
             "symbol": self.symbol,
             "htf_bias": self.htf_bias,
@@ -193,7 +178,6 @@ class SymbolAnalysis:
             "weighted_score": round(self.weighted_score, 3),
             "last_price": self.last_price,
             "atr_pct": round(self.atr_pct, 3),
-            "regime_gate_timeframe": gate_tf.timeframe if gate_tf else None,
             "timeframes": {tf: ta.as_dict() for tf, ta in self.timeframes.items()},
         }
 

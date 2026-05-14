@@ -17,7 +17,7 @@ Responsibilities:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 from ..analysis.indicators import IndicatorSnapshot
 from ..analysis.liquidity import LiquiditySnapshot
@@ -38,11 +38,6 @@ class TradePlan:
     position_size: float
     notional: float
     tp_sources: List[str]  # human-readable origin of each TP (for the signal card)
-    take_profit_3: Optional[float] = None
-    rr_tp1: float = 0.0
-    rr_tp2: float = 0.0
-    rr_tp3: Optional[float] = None
-    sl_source: str = ""
 
 
 def _swing_low(smc: SMCSnapshot, price: float) -> Optional[float]:
@@ -57,7 +52,6 @@ def _swing_high(smc: SMCSnapshot, price: float) -> Optional[float]:
 
 def _collect_long_targets(
     price: float,
-    indicators: IndicatorSnapshot,
     smc: SMCSnapshot,
     liquidity: Optional[LiquiditySnapshot],
     vp: Optional[AdvancedVolumeProfile],
@@ -81,16 +75,12 @@ def _collect_long_targets(
         for p in vp.naked_pocs:
             if p > price:
                 out.append((p, "naked POC"))
-    for label, level in (indicators.avwap_levels or {}).items():
-        if level > price:
-            out.append((float(level), f"AVWAP({label})"))
     out.sort(key=lambda t: t[0])
     return out
 
 
 def _collect_short_targets(
     price: float,
-    indicators: IndicatorSnapshot,
     smc: SMCSnapshot,
     liquidity: Optional[LiquiditySnapshot],
     vp: Optional[AdvancedVolumeProfile],
@@ -113,80 +103,8 @@ def _collect_short_targets(
         for p in vp.naked_pocs:
             if p < price:
                 out.append((p, "naked POC"))
-    for label, level in (indicators.avwap_levels or {}).items():
-        if level < price:
-            out.append((float(level), f"AVWAP({label})"))
     out.sort(key=lambda t: t[0], reverse=True)
     return out
-
-
-def _structural_sl_long(
-    price: float, atr_val: float, smc: SMCSnapshot, indicators: IndicatorSnapshot
-) -> Tuple[float, str]:
-    """Pick the deepest structurally valid stop below price for a LONG."""
-    candidates: List[Tuple[float, str]] = []
-    anchor = _swing_low(smc, price)
-    if anchor is not None:
-        candidates.append((anchor - 0.25 * atr_val, "below swing low"))
-    if smc.demand_zones:
-        zone = smc.demand_zones[-1]
-        if zone.bottom < price:
-            candidates.append((zone.bottom - 0.25 * atr_val, "below demand zone"))
-    for ob in reversed(smc.order_blocks):
-        if ob.direction == "bull" and ob.bottom < price:
-            candidates.append((ob.bottom - 0.25 * atr_val, "below bullish OB"))
-            break
-    if (
-        settings.use_supertrend_sl
-        and indicators.supertrend_direction == "bull"
-        and 0 < indicators.supertrend < price
-    ):
-        candidates.append((indicators.supertrend - 0.1 * atr_val, "Supertrend trailing"))
-    if not candidates:
-        return price - settings.atr_sl_multiplier * atr_val, "ATR fallback"
-    candidates.sort(key=lambda t: t[0])  # deepest first
-    return candidates[0]
-
-
-def _structural_sl_short(
-    price: float, atr_val: float, smc: SMCSnapshot, indicators: IndicatorSnapshot
-) -> Tuple[float, str]:
-    candidates: List[Tuple[float, str]] = []
-    anchor = _swing_high(smc, price)
-    if anchor is not None:
-        candidates.append((anchor + 0.25 * atr_val, "above swing high"))
-    if smc.supply_zones:
-        zone = smc.supply_zones[-1]
-        if zone.top > price:
-            candidates.append((zone.top + 0.25 * atr_val, "above supply zone"))
-    for ob in reversed(smc.order_blocks):
-        if ob.direction == "bear" and ob.top > price:
-            candidates.append((ob.top + 0.25 * atr_val, "above bearish OB"))
-            break
-    if (
-        settings.use_supertrend_sl
-        and indicators.supertrend_direction == "bear"
-        and indicators.supertrend > price > 0
-    ):
-        candidates.append((indicators.supertrend + 0.1 * atr_val, "Supertrend trailing"))
-    if not candidates:
-        return price + settings.atr_sl_multiplier * atr_val, "ATR fallback"
-    candidates.sort(key=lambda t: t[0], reverse=True)
-    return candidates[0]
-
-
-def _next_above(targets: List[tuple], anchor: float) -> Optional[tuple]:
-    for lv, lbl in targets:
-        if lv >= anchor:
-            return lv, lbl
-    return None
-
-
-def _next_below(targets: List[tuple], anchor: float) -> Optional[tuple]:
-    for lv, lbl in targets:
-        if lv <= anchor:
-            return lv, lbl
-    return None
 
 
 def build_trade_plan(
@@ -199,58 +117,84 @@ def build_trade_plan(
 ) -> Optional[TradePlan]:
     min_rr = min_rr if min_rr is not None else settings.min_rr
     price = indicators.last_close
-    atr_val = indicators.atr
-    if atr_val <= 0 or price <= 0:
+    atr = indicators.atr
+    buffer_ = settings.atr_sl_multiplier * atr
+    if atr <= 0 or price <= 0:
         return None
     if indicators.atr_pct > settings.max_atr_pct:
         return None
-    min_sl_floor = settings.min_sl_atr_units * atr_val  # RR-3: too-tight stop guard
 
     if direction == "LONG":
-        sl, sl_src = _structural_sl_long(price, atr_val, smc, indicators)
-        sl = min(sl, price - min_sl_floor)
+        anchor = _swing_low(smc, price)
+        if anchor is not None:
+            sl = min(anchor - 0.25 * atr, price - buffer_)
+        else:
+            sl = price - buffer_
+        if smc.demand_zones:
+            zone = smc.demand_zones[-1]
+            if zone.bottom < price and zone.bottom < sl + 0.25 * atr:
+                sl = zone.bottom - 0.25 * atr
         risk = price - sl
         if risk <= 0:
             return None
-        candidates = _collect_long_targets(price, indicators, smc, liquidity, vp_advanced)
 
-        # RR-2 ladder
-        tp1_target = price + risk * settings.rr_tp1
-        tp1_pair = _next_above(candidates, tp1_target) or (tp1_target, f"{settings.rr_tp1:.1f}R floor")
-        tp1, tp1_src = tp1_pair
-        tp2_target = max(price + risk * settings.rr_tp2, tp1 + risk * 1.0)
-        tp2_pair = _next_above(candidates, tp2_target) or (tp2_target, f"{settings.rr_tp2:.1f}R floor")
-        tp2, tp2_src = tp2_pair
-        tp3_target = max(price + risk * settings.rr_tp3, tp2 + risk * 1.0)
-        tp3_pair = _next_above(candidates, tp3_target) or (tp3_target, f"{settings.rr_tp3:.1f}R floor")
-        tp3, tp3_src = tp3_pair
-        rr_tp1 = (tp1 - price) / risk
-        rr_tp2 = (tp2 - price) / risk
-        rr_tp3 = (tp3 - price) / risk
+        candidates = _collect_long_targets(price, smc, liquidity, vp_advanced)
+        min_tp1 = price + risk * min_rr
+        # TP1: first candidate >= min RR, otherwise pure RR multiple
+        tp1: float = min_tp1
+        tp1_src = f"{min_rr:.1f}R floor"
+        for lv, lbl in candidates:
+            if lv >= min_tp1:
+                tp1, tp1_src = lv, lbl
+                break
+
+        # TP2: first candidate >= tp1 + 2R, otherwise 5R
+        min_tp2 = max(tp1 + risk * 2.0, price + risk * 5.0)
+        tp2: float = min_tp2
+        tp2_src = "5R floor"
+        for lv, lbl in candidates:
+            if lv >= min_tp2:
+                tp2, tp2_src = lv, lbl
+                break
+
+        rr = (tp1 - price) / risk
+
     elif direction == "SHORT":
-        sl, sl_src = _structural_sl_short(price, atr_val, smc, indicators)
-        sl = max(sl, price + min_sl_floor)
+        anchor = _swing_high(smc, price)
+        if anchor is not None:
+            sl = max(anchor + 0.25 * atr, price + buffer_)
+        else:
+            sl = price + buffer_
+        if smc.supply_zones:
+            zone = smc.supply_zones[-1]
+            if zone.top > price and zone.top > sl - 0.25 * atr:
+                sl = zone.top + 0.25 * atr
         risk = sl - price
         if risk <= 0:
             return None
-        candidates = _collect_short_targets(price, indicators, smc, liquidity, vp_advanced)
-        tp1_target = price - risk * settings.rr_tp1
-        tp1_pair = _next_below(candidates, tp1_target) or (tp1_target, f"{settings.rr_tp1:.1f}R floor")
-        tp1, tp1_src = tp1_pair
-        tp2_target = min(price - risk * settings.rr_tp2, tp1 - risk * 1.0)
-        tp2_pair = _next_below(candidates, tp2_target) or (tp2_target, f"{settings.rr_tp2:.1f}R floor")
-        tp2, tp2_src = tp2_pair
-        tp3_target = min(price - risk * settings.rr_tp3, tp2 - risk * 1.0)
-        tp3_pair = _next_below(candidates, tp3_target) or (tp3_target, f"{settings.rr_tp3:.1f}R floor")
-        tp3, tp3_src = tp3_pair
-        rr_tp1 = (price - tp1) / risk
-        rr_tp2 = (price - tp2) / risk
-        rr_tp3 = (price - tp3) / risk
+
+        candidates = _collect_short_targets(price, smc, liquidity, vp_advanced)
+        min_tp1 = price - risk * min_rr
+        tp1: float = min_tp1
+        tp1_src = f"{min_rr:.1f}R floor"
+        for lv, lbl in candidates:
+            if lv <= min_tp1:
+                tp1, tp1_src = lv, lbl
+                break
+
+        min_tp2 = min(tp1 - risk * 2.0, price - risk * 5.0)
+        tp2: float = min_tp2
+        tp2_src = "5R floor"
+        for lv, lbl in candidates:
+            if lv <= min_tp2:
+                tp2, tp2_src = lv, lbl
+                break
+
+        rr = (price - tp1) / risk
     else:
         return None
 
-    # RR-1: hard 1:3 minimum (slack 5% tolerance retained for live tick noise)
-    if rr_tp1 < min_rr * 0.95:
+    if rr < min_rr * 0.95:
         return None
 
     risk_per_unit = abs(price - sl)
@@ -266,14 +210,9 @@ def build_trade_plan(
         stop_loss=round(sl, 8),
         take_profit_1=round(tp1, 8),
         take_profit_2=round(tp2, 8),
-        take_profit_3=round(tp3, 8),
-        rr=round(rr_tp1, 3),
-        rr_tp1=round(rr_tp1, 3),
-        rr_tp2=round(rr_tp2, 3),
-        rr_tp3=round(rr_tp3, 3),
+        rr=round(rr, 3),
         risk_per_unit=round(risk_per_unit, 8),
         position_size=round(position_size, 6),
         notional=round(notional, 2),
-        tp_sources=[f"TP1={tp1_src}", f"TP2={tp2_src}", f"TP3={tp3_src}"],
-        sl_source=sl_src,
+        tp_sources=[f"TP1={tp1_src}", f"TP2={tp2_src}"],
     )

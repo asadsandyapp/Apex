@@ -83,9 +83,6 @@ export default function AnalyzePanel({ analyzeJump }) {
               <Row k="HTF bias"   v={result.analysis.htf_bias} accent={result.analysis.htf_bias === 'bullish' ? 'green' : result.analysis.htf_bias === 'bearish' ? 'red' : ''} />
               <Row k="HTF score"  v={result.analysis.htf_score} />
               <Row k="Weighted"   v={result.analysis.weighted_score} />
-              {result.analysis.regime_gate_timeframe && (
-                <Row k="Regime gate TF" v={result.analysis.regime_gate_timeframe} accent="cyan" />
-              )}
               <Row k="Last px"    v={result.analysis.last_price} />
               <Row k="ATR %"      v={result.analysis.atr_pct} />
               {result.extras?.funding_rate != null && (

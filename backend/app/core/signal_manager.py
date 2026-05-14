@@ -341,31 +341,7 @@ async def persist_signal(generated: GeneratedSignal) -> Optional[Signal]:
             ai_payload=generated.ai.as_dict() if generated.ai else {},
             indicators=generated.indicators,
             timeframes=generated.timeframes,
-            extras={
-                **generated.extras,
-                "apex": {
-                    "rvol": generated.rvol,
-                    "mfi": generated.mfi,
-                    "mfi_divergence": generated.mfi_divergence,
-                    "squeeze_state": generated.squeeze_state,
-                    "avwap_levels": generated.avwap_levels,
-                    "vwap_band_position": generated.vwap_band_position,
-                    "oi_roc_fast": generated.oi_roc_fast,
-                    "oi_roc_slow": generated.oi_roc_slow,
-                    "btc_correlation_24h": generated.btc_correlation_24h,
-                    "regime_vote_score": generated.regime_vote_score,
-                    "confluence_breakdown": generated.confluence_breakdown,
-                    "tp1": generated.plan.take_profit_1,
-                    "tp2": generated.plan.take_profit_2,
-                    "tp3": generated.plan.take_profit_3,
-                    "rr_at_tp1": generated.rr_at_tp1,
-                    "rr_at_tp2": generated.rr_at_tp2,
-                    "rr_at_tp3": generated.rr_at_tp3,
-                    "sl_source": generated.plan.sl_source,
-                    "session_pnl_guard": generated.session_pnl_guard,
-                    "flags": generated.flags,
-                },
-            },
+            extras=generated.extras,
         )
         session.add(sig)
         await session.commit()

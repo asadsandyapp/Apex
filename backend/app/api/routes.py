@@ -2,38 +2,29 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, HTTPException, Query
+from starlette.responses import Response
+
+from sqlalchemy import select
 
 from ..analysis.multi_tf import analyze_symbol
 from ..config import settings
-from ..core.guards import daily_loss_guard
 from ..core.scanner import scanner
 from ..core.signal_engine import generate_signal
 from ..core.signal_manager import compute_stats
 from ..data.exchange import market_data
 from ..models.database import SessionLocal
 from ..models.signal import Signal, SignalStatus, list_active_signals, list_recent_signals
-from ..strategies.backtest import backtest, portfolio_backtest
-
-
-async def get_session() -> AsyncSession:
-    async with SessionLocal() as session:
-        yield session
-
-
-class PortfolioBacktestRequest(BaseModel):
-    """Run the same walk-forward engine across multiple symbols (aggregate stats)."""
-
-    symbols: List[str] = Field(..., min_length=1, description="ccxt-style symbols, e.g. BTC/USDT")
-    timeframes: Optional[str] = Field(None, description="comma-separated; default from settings")
-    anchor_timeframe: Optional[str] = Field(None, description="step calendar on this TF, e.g. 1h")
-    bars: int = Field(300, ge=80, le=1200)
-    walk_forward: int = Field(1200, ge=100, le=1500, description="anchor steps (capped by exchange OHLCV limit)")
-    forward_bars: int = Field(96, ge=24, le=300)
-    max_signals_per_symbol: int = Field(120, ge=5, le=500)
-    min_total_signals: int = Field(200, ge=10, le=5000)
-    anchor_step: int = Field(1, ge=1, le=12, description="evaluate every Nth anchor bar (speed vs resolution)")
-    progress_every: int = Field(50, ge=0, le=500, description="log progress every N loop iterations; 0 disables")
+from ..strategies.backtest import (
+    BACKTEST_SCHEMA_VERSION,
+    _backtest_meta,
+    _stats_skeleton,
+    backtest,
+)
+from ..strategies.portfolio_scanner_backtest import run_portfolio_scanner_backtest
+from ..utils.json_safe import dumps_strict
 
 router = APIRouter()
 
@@ -151,12 +142,7 @@ async def ohlcv(symbol: str, timeframe: str = "1h", limit: int = Query(200, ge=2
 
 
 @router.post("/analyze/{symbol:path}")
-async def analyze(
-    symbol: str,
-    timeframes: Optional[str] = None,
-    run_ai: bool = True,
-    db: AsyncSession = Depends(get_session),
-) -> Dict[str, Any]:
+async def analyze(symbol: str, timeframes: Optional[str] = None, run_ai: bool = True) -> Dict[str, Any]:
     if "/" not in symbol and len(symbol) > 3:
         # Allow "BTCUSDT" shorthand
         symbol = f"{symbol[:-len(settings.quote_currency)]}/{settings.quote_currency}" if symbol.endswith(settings.quote_currency) else symbol
@@ -173,20 +159,6 @@ async def analyze(
         if oi is not None:
             extras["open_interest"] = oi
     audit_steps: List[Dict[str, Any]] = []
-    # RR-6: daily loss halt — surface guard + pnl % for transparency.
-    dlg, session_pnl_pct = await daily_loss_guard(db)
-    extras["session_pnl_pct"] = session_pnl_pct
-    if dlg.blocked:
-        audit_steps.append(
-            {"stage": "daily_loss_guard", "ok": False, "detail": dlg.reason, "flag": dlg.flag}
-        )
-        return {
-            "analysis": analysis.as_dict(),
-            "extras": extras,
-            "signal": None,
-            "signal_audit": _signal_audit_summary(audit_steps),
-        }
-    audit_steps.append({"stage": "daily_loss_guard", "ok": True, "detail": dlg.reason})
     candidate = await generate_signal(analysis, extras=extras, use_ai=run_ai, audit=audit_steps)
     signal_payload = None if candidate is None else {
             "symbol": candidate.symbol,
@@ -196,12 +168,7 @@ async def analyze(
             "stop_loss": candidate.plan.stop_loss,
             "take_profit_1": candidate.plan.take_profit_1,
             "take_profit_2": candidate.plan.take_profit_2,
-            "take_profit_3": candidate.plan.take_profit_3,
             "rr": candidate.plan.rr,
-            "rr_at_tp1": candidate.rr_at_tp1,
-            "rr_at_tp2": candidate.rr_at_tp2,
-            "rr_at_tp3": candidate.rr_at_tp3,
-            "sl_source": candidate.plan.sl_source,
             "position_size": candidate.plan.position_size,
             "tp_sources": getattr(candidate.plan, "tp_sources", []),
             "confidence": candidate.confidence,
@@ -218,20 +185,6 @@ async def analyze(
             "asymmetry_ratio": candidate.asymmetry_ratio,
             "delivery_phase": candidate.delivery_phase,
             "trend_stage": candidate.trend_stage,
-            # Apex Section 5 — extra audit fields
-            "rvol": candidate.rvol,
-            "mfi": candidate.mfi,
-            "mfi_divergence": candidate.mfi_divergence,
-            "squeeze_state": candidate.squeeze_state,
-            "avwap_levels": candidate.avwap_levels,
-            "vwap_band_position": candidate.vwap_band_position,
-            "oi_roc_fast": candidate.oi_roc_fast,
-            "oi_roc_slow": candidate.oi_roc_slow,
-            "btc_correlation_24h": candidate.btc_correlation_24h,
-            "regime_vote_score": candidate.regime_vote_score,
-            "confluence_breakdown": candidate.confluence_breakdown,
-            "session_pnl_guard": candidate.session_pnl_guard,
-            "flags": candidate.flags,
             "ai": candidate.ai.as_dict() if candidate.ai else None,
         }
     return {
@@ -242,54 +195,98 @@ async def analyze(
     }
 
 
+@router.post("/backtest/portfolio")
+async def run_portfolio_backtest(
+    symbol_limit: int = Query(60, ge=1, le=200),
+    timeframes: Optional[str] = None,
+    bars: int = Query(400, ge=100, le=2000),
+    walk_forward: int = Query(200, ge=1, le=2500),
+    anchor_step: int = Query(2, ge=1, le=20),
+) -> Any:
+    """
+    Walk-forward replay of ``generate_signal`` across ``top_symbols`` (default 60).
+    Returns aggregate win rate, expectancy (R), max drawdown (R), and per-symbol stats.
+    """
+    tfs = [t.strip() for t in timeframes.split(",")] if timeframes else None
+    try:
+        out = await run_portfolio_scanner_backtest(
+            symbol_limit=symbol_limit,
+            timeframes=tfs,
+            bars=bars,
+            walk_forward=walk_forward,
+            anchor_step=anchor_step,
+        )
+        return Response(
+            content=dumps_strict(out).encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            headers={"X-Apex-Backtest-Encoder": "dumps_strict-v1"},
+        )
+    except Exception as exc:
+        from ..utils.logger import get_logger
+
+        get_logger("apex.api").exception("portfolio backtest failed: %s", exc)
+        body = {
+            "schema_version": 1,
+            "aggregate": {
+                "trades": 0,
+                "closed": 0,
+                "wins": 0,
+                "losses": 0,
+                "open": 0,
+                "win_rate": 0.0,
+                "expectancy_r": 0.0,
+                "max_drawdown_r": 0.0,
+            },
+            "by_symbol": [],
+            "trades": [],
+            "meta": {"error": f"{type(exc).__name__}: {exc}"},
+        }
+        return Response(
+            content=dumps_strict(body).encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            status_code=500,
+            headers={"X-Apex-Backtest-Encoder": "dumps_strict-v1"},
+        )
+
+
 @router.post("/backtest/{symbol:path}")
 async def run_backtest(
     symbol: str,
     timeframes: Optional[str] = None,
-    bars: int = Query(300, ge=80, le=1200),
-    walk_forward: int = Query(1200, ge=100, le=1500),
-    anchor_timeframe: Optional[str] = Query(
-        None,
-        description="Walk calendar on this TF (default: coarsest in ladder, e.g. 4h)",
-    ),
-    forward_bars: int = Query(96, ge=24, le=300),
-    max_signals: int = Query(400, ge=10, le=2000),
-    use_ai: bool = Query(False, description="keep false for bulk reproducible tests"),
-    anchor_step: int = Query(1, ge=1, le=12, description="evaluate every Nth anchor bar (large speedup)"),
-    progress_every: int = Query(50, ge=0, le=500, description="log every N loop iterations; 0=off"),
-) -> Dict[str, Any]:
+    bars: int = Query(800, ge=200, le=2000),
+    walk_forward: int = Query(200, ge=1, le=2500),
+) -> Any:
     if "/" not in symbol and symbol.endswith(settings.quote_currency):
         symbol = f"{symbol[:-len(settings.quote_currency)]}/{settings.quote_currency}"
     tfs = [t.strip() for t in timeframes.split(",")] if timeframes else settings.scan_timeframes
-    return await backtest(
-        symbol,
-        timeframes=tfs,
-        anchor_timeframe=anchor_timeframe,
-        bars=bars,
-        walk_forward=walk_forward,
-        forward_bars=forward_bars,
-        max_signals=max_signals,
-        use_ai=use_ai,
-        anchor_step=anchor_step,
-        progress_every=progress_every,
-    )
+    try:
+        out = await backtest(symbol, timeframes=tfs, bars=bars, walk_forward=walk_forward)
+        return Response(
+            content=dumps_strict(out).encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            headers={"X-Apex-Backtest-Encoder": "dumps_strict-v1"},
+        )
+    except Exception as exc:
+        from ..utils.logger import get_logger
 
-
-@router.post("/backtest/portfolio")
-async def run_portfolio_backtest(body: PortfolioBacktestRequest) -> Dict[str, Any]:
-    tfs = [t.strip() for t in body.timeframes.split(",")] if body.timeframes else settings.scan_timeframes
-    return await portfolio_backtest(
-        body.symbols,
-        timeframes=tfs,
-        anchor_timeframe=body.anchor_timeframe,
-        bars=body.bars,
-        walk_forward=body.walk_forward,
-        forward_bars=body.forward_bars,
-        max_signals_per_symbol=body.max_signals_per_symbol,
-        min_total_signals=body.min_total_signals,
-        anchor_step=body.anchor_step,
-        progress_every=body.progress_every,
-    )
+        get_logger("apex.api").exception("backtest failed: %s", exc)
+        body = {
+            "schema_version": BACKTEST_SCHEMA_VERSION,
+            "trades": [],
+            "symbol": symbol,
+            "primary_tf": None,
+            "stats": _stats_skeleton(
+                error=f"{type(exc).__name__}: {exc}",
+                message="Backtest raised an exception; see stats.error and server logs.",
+            ),
+            "meta": _backtest_meta(closed_trades=0, primary_tf=None),
+        }
+        return Response(
+            content=dumps_strict(body).encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            status_code=500,
+            headers={"X-Apex-Backtest-Encoder": "dumps_strict-v1"},
+        )
 
 
 @router.get("/sentiment")
