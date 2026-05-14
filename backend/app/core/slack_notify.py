@@ -73,10 +73,6 @@ def slack_payload_new_signal(sig: Signal) -> Dict[str, Any]:
     d_enum = _direction(sig)
     d = d_enum.value
     emoji = _dir_emoji(d_enum)
-    eq = float(getattr(sig, "execution_quality", 0.0) or 0.0)
-    asym = float(getattr(sig, "asymmetry_ratio", 0.0) or 0.0)
-    phase = getattr(sig, "delivery_phase", "") or "—"
-    stage = getattr(sig, "trend_stage", "") or "—"
     header = f"{emoji} New signal · {sig.symbol}"
     blocks: List[Dict[str, Any]] = [
         {"type": "header", "text": {"type": "plain_text", "text": header, "emoji": True}},
@@ -93,10 +89,6 @@ def slack_payload_new_signal(sig: Signal) -> Dict[str, Any]:
                 {"type": "mrkdwn", "text": f"*TP2*\n`{_fmt_price(sig.take_profit_2)}`"},
                 {"type": "mrkdwn", "text": f"*Regime*\n`{regime}`"},
                 {"type": "mrkdwn", "text": f"*Session*\n`{sess}`"},
-                {"type": "mrkdwn", "text": f"*Execution*\n`{eq:.1f}/100`"},
-                {"type": "mrkdwn", "text": f"*Runway*\n`{asym:.2f}R`" if asym else "*Runway*\n`—`"},
-                {"type": "mrkdwn", "text": f"*Phase*\n`{phase}`"},
-                {"type": "mrkdwn", "text": f"*Trend*\n`{stage}`"},
             ],
         },
         {"type": "divider"},

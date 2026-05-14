@@ -8,7 +8,7 @@ function timeAgo(ts) {
   return `${Math.floor(diff / 3600)}h ago`;
 }
 
-export default function Header({ connected, lastEventAt, config, scanner }) {
+export default function Header({ connected, lastEventAt, config, scanner, view, onViewChange }) {
   const [, force] = useState(0);
   useEffect(() => {
     const t = setInterval(() => force((x) => x + 1), 1000);
@@ -31,7 +31,25 @@ export default function Header({ connected, lastEventAt, config, scanner }) {
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 flex-wrap">
+        {typeof onViewChange === 'function' && (
+          <div className="flex rounded border border-line2 overflow-hidden font-mono text-[10px]">
+            <button
+              type="button"
+              onClick={() => onViewChange('live')}
+              className={`px-3 py-1.5 tracking-widest ${view === 'live' ? 'bg-cyan text-black' : 'text-text2 hover:text-text'}`}
+            >
+              LIVE
+            </button>
+            <button
+              type="button"
+              onClick={() => onViewChange('backtest')}
+              className={`px-3 py-1.5 tracking-widest ${view === 'backtest' ? 'bg-cyan text-black' : 'text-text2 hover:text-text'}`}
+            >
+              BACKTEST
+            </button>
+          </div>
+        )}
         <div className="chip-mute">
           <span className="font-mono">{config?.primary_exchange?.toUpperCase() || '...'}</span>
           <span className="text-text2 mx-1">+</span>

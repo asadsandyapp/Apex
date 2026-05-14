@@ -132,7 +132,7 @@ class Scanner:
                     if analysis is None:
                         return
                     extras: Dict[str, Any] = {"fear_greed": fng_value}
-                    if settings.use_futures and "/USDT" in sym.upper():
+                    if settings.use_futures and sym.endswith("/USDT"):
                         fr = await market_data.funding_rate(sym)
                         oi = await market_data.open_interest(sym)
                         if fr is not None:
@@ -163,7 +163,6 @@ class Scanner:
                         "htf_bias": analysis.htf_bias,
                         "atr_pct": analysis.atr_pct,
                         "price": analysis.last_price,
-                        "funding_rate": extras.get("funding_rate"),
                     })
                 except Exception as exc:
                     log.warning("worker(%s) failed: %s", sym, exc)
@@ -174,54 +173,6 @@ class Scanner:
         stats = await compute_stats()
         self._last_stats = stats
         trending = await market_data.trending_coins()
-        min_funding_abs = settings.funding_leaderboard_min_pct / 100.0
-
-        def _funding_row_from_rate(sym: str, fr: float) -> Dict[str, Any]:
-            return {
-                "symbol": sym,
-                "funding_rate": fr,
-                "funding_pct": round(fr * 100.0, 4),
-            }
-
-        top_funding_pos: List[Dict[str, Any]] = []
-        top_funding_neg: List[Dict[str, Any]] = []
-        funding_scope = "scanned"
-
-        all_rates: List[Dict[str, Any]] = []
-        if settings.use_futures and settings.primary_exchange == "binance":
-            all_rates = await market_data.all_binance_usdt_funding_rates()
-
-        if all_rates:
-            funding_scope = "binance_usdt_m_all"
-            pos = sorted(
-                (x for x in all_rates if x["rate"] >= min_funding_abs),
-                key=lambda x: x["rate"],
-                reverse=True,
-            )[:5]
-            neg = sorted(
-                (x for x in all_rates if x["rate"] <= -min_funding_abs),
-                key=lambda x: x["rate"],
-            )[:5]
-            top_funding_pos = [_funding_row_from_rate(x["symbol"], x["rate"]) for x in pos]
-            top_funding_neg = [_funding_row_from_rate(x["symbol"], x["rate"]) for x in neg]
-        else:
-            with_funding = [r for r in results if r.get("funding_rate") is not None]
-            top_funding_pos = [
-                _funding_row_from_rate(r["symbol"], float(r["funding_rate"]))
-                for r in sorted(
-                    (x for x in with_funding if x["funding_rate"] >= min_funding_abs),
-                    key=lambda x: x["funding_rate"],
-                    reverse=True,
-                )[:5]
-            ]
-            top_funding_neg = [
-                _funding_row_from_rate(r["symbol"], float(r["funding_rate"]))
-                for r in sorted(
-                    (x for x in with_funding if x["funding_rate"] <= -min_funding_abs),
-                    key=lambda x: x["funding_rate"],
-                )[:5]
-            ]
-
         self._last_market_overview = {
             "fear_and_greed": fng,
             "trending": trending,
@@ -231,10 +182,6 @@ class Scanner:
             "neutral_count": sum(1 for r in results if r["htf_bias"] == "neutral"),
             "top_bullish": sorted(results, key=lambda r: r["score"], reverse=True)[:8],
             "top_bearish": sorted(results, key=lambda r: r["score"])[:8],
-            "top_funding_positive": top_funding_pos,
-            "top_funding_negative": top_funding_neg,
-            "funding_threshold_pct": settings.funding_leaderboard_min_pct,
-            "funding_leaderboard_scope": funding_scope,
             "correlation": correlation.as_dict(),
             "tick_at": time.time(),
         }
@@ -279,7 +226,6 @@ class Scanner:
                 "min_rr": settings.min_rr,
                 "min_confidence": settings.min_confidence,
                 "primary_exchange": settings.primary_exchange,
-                "funding_leaderboard_min_pct": settings.funding_leaderboard_min_pct,
             },
         }
 

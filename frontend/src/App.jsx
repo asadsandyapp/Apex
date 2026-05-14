@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './lib/api.js';
-import { findSignalBySymbol } from './lib/symbols.js';
 import { useWebSocket } from './hooks/useWebSocket.js';
 import Header from './components/Header.jsx';
 import StatsBar from './components/StatsBar.jsx';
@@ -10,18 +9,19 @@ import MarketOverview from './components/MarketOverview.jsx';
 import SentimentPanel from './components/SentimentPanel.jsx';
 import AnalyzePanel from './components/AnalyzePanel.jsx';
 import HeatmapPanel from './components/HeatmapPanel.jsx';
+import BacktestLab from './components/BacktestLab.jsx';
 
 const TF_OPTIONS = ['ALL', '5m', '15m', '1h', '4h', '1d'];
 const STATUS_OPTIONS = ['ALL', 'WAITING', 'IN_TRADE', 'HIT_TP1', 'HIT_TP2', 'HIT_SL', 'EXPIRED', 'CANCELLED'];
 const GRADE_OPTIONS = ['ALL', 'S', 'A+', 'A', 'B'];
 
 export default function App() {
+  const [view, setView] = useState('live');
   const [stats, setStats] = useState(null);
   const [signals, setSignals] = useState([]); // unified list (active first, then recent)
   const [scanner, setScanner] = useState(null);
   const [overview, setOverview] = useState(null);
   const [selected, setSelected] = useState(null);
-  const [analyzeJump, setAnalyzeJump] = useState({ id: 0, sym: null });
   const [filterTf, setFilterTf] = useState('ALL');
   const [filterStatus, setFilterStatus] = useState('ALL');
   const [filterSide, setFilterSide] = useState('ALL'); // ALL | LONG | SHORT
@@ -88,34 +88,20 @@ export default function App() {
     });
   }, [signals, filterTf, filterStatus, filterSide, filterGrade]);
 
-  const handleMarketPick = useCallback(
-    (sym) => {
-      if (!sym) return;
-      const found = findSignalBySymbol(signals, sym);
-      if (found) {
-        setSelected(found);
-        return;
-      }
-      setAnalyzeJump((j) => ({ id: j.id + 1, sym }));
-      setTimeout(() => {
-        document.getElementById('apex-analyze-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }, 50);
-      setTimeout(() => setAnalyzeJump((j) => ({ ...j, sym: null })), 800);
-    },
-    [signals],
-  );
-
   return (
     <div className="min-h-screen relative">
-      {/* Decorative orbs */}
       <div className="orb fixed -top-32 -left-32 w-[600px] h-[600px] rounded-full pointer-events-none"
            style={{ background: 'radial-gradient(circle, rgba(0,212,255,0.05) 0%, transparent 60%)', filter: 'blur(80px)' }} />
       <div className="orb fixed -bottom-32 -right-32 w-[500px] h-[500px] rounded-full pointer-events-none"
            style={{ background: 'radial-gradient(circle, rgba(0,230,118,0.04) 0%, transparent 60%)', filter: 'blur(80px)' }} />
 
       <div className="relative z-10 max-w-[1700px] mx-auto px-6 py-6">
-        <Header connected={connected} lastEventAt={lastEventAt} config={config} scanner={scanner} />
+        <Header connected={connected} lastEventAt={lastEventAt} config={config} scanner={scanner} view={view} onViewChange={setView} />
 
+        {view === 'backtest' ? (
+          <BacktestLab />
+        ) : (
+          <>
         <StatsBar stats={stats} scanner={scanner} />
 
         <div className="grid grid-cols-12 gap-5 mt-5">
@@ -136,12 +122,15 @@ export default function App() {
               onSelect={setSelected}
               selectedId={selected?.id}
             />
-            <AnalyzePanel analyzeJump={analyzeJump} />
+            <AnalyzePanel onSignal={(sig) => sig && setSelected(sig)} />
           </div>
 
           <div className="col-span-12 xl:col-span-4 flex flex-col gap-5">
             <SentimentPanel overview={overview} />
-            <MarketOverview overview={overview} onPick={handleMarketPick} />
+            <MarketOverview overview={overview} onPick={(sym) => {
+              const found = signals.find((s) => s.symbol === sym);
+              if (found) setSelected(found);
+            }} />
             <HeatmapPanel signals={signals} />
           </div>
         </div>
@@ -153,6 +142,8 @@ export default function App() {
         <footer className="mt-8 text-center font-mono text-[10px] text-text2 tracking-widest">
           APEX SIGNAL ENGINE · INSTITUTIONAL GRADE · {config?.primary_exchange?.toUpperCase()} + {config?.extra_exchanges?.join(' / ').toUpperCase()}
         </footer>
+          </>
+        )}
       </div>
     </div>
   );

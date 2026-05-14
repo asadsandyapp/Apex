@@ -254,46 +254,6 @@ class MarketData:
         except Exception:
             return None
 
-    async def all_binance_usdt_funding_rates(self) -> List[Dict[str, Any]]:
-        """
-        All USDⓈ-M perpetual last funding rates in a single public request.
-
-        Same universe Binance sorts in its app — not limited to our volume-scanned
-        symbol list. Each row: ``symbol`` (ccxt-style ``BASE/USDT:USDT``), ``rate``.
-        """
-        if self._http is None:
-            return []
-        url = "https://fapi.binance.com/fapi/v1/premiumIndex"
-        try:
-            r = await self._http.get(url)
-            if r.status_code != 200:
-                return []
-            data = r.json()
-            if not isinstance(data, list):
-                return []
-        except Exception as exc:
-            log.debug("all_binance_usdt_funding_rates failed: %s", exc)
-            return []
-
-        out: List[Dict[str, Any]] = []
-        for row in data:
-            if not isinstance(row, dict):
-                continue
-            bsym = row.get("symbol")
-            fr = row.get("lastFundingRate")
-            if not bsym or fr is None:
-                continue
-            if not str(bsym).endswith("USDT"):
-                continue
-            try:
-                rate = float(fr)
-            except (TypeError, ValueError):
-                continue
-            base = str(bsym)[:-4]  # strip USDT
-            ccxt_sym = f"{base}/USDT:USDT"
-            out.append({"symbol": ccxt_sym, "rate": rate})
-        return out
-
     async def open_interest(self, symbol: str) -> Optional[float]:
         if self._http is None:
             return None

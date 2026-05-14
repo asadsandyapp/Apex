@@ -5,8 +5,6 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from starlette.responses import Response
-
 from sqlalchemy import select
 
 from ..analysis.multi_tf import analyze_symbol
@@ -17,26 +15,9 @@ from ..core.signal_manager import compute_stats
 from ..data.exchange import market_data
 from ..models.database import SessionLocal
 from ..models.signal import Signal, SignalStatus, list_active_signals, list_recent_signals
-from ..strategies.backtest import (
-    BACKTEST_SCHEMA_VERSION,
-    _backtest_meta,
-    _stats_skeleton,
-    backtest,
-)
-from ..strategies.portfolio_scanner_backtest import run_portfolio_scanner_backtest
-from ..utils.json_safe import dumps_strict
+from ..strategies.backtest import backtest, portfolio_backtest
 
 router = APIRouter()
-
-
-def _signal_audit_summary(steps: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """First failed step is the effective block; steps are ordered pipeline checks."""
-    failed = next((s for s in steps if s.get("ok") is False), None)
-    return {
-        "steps": steps,
-        "blocked_stage": failed.get("stage") if failed else None,
-        "blocked_detail": failed.get("detail") if failed else None,
-    }
 
 
 @router.get("/health")
@@ -58,7 +39,6 @@ async def get_config() -> Dict[str, Any]:
         "use_futures": settings.use_futures,
         "ai_providers": settings.ai_providers,
         "min_setup_grade": settings.min_setup_grade,
-        "funding_leaderboard_min_pct": settings.funding_leaderboard_min_pct,
         "ai_configured": any([
             settings.groq_api_key,
             settings.gemini_api_key,
@@ -68,6 +48,9 @@ async def get_config() -> Dict[str, Any]:
             settings.openrouter_api_key,
             settings.openai_api_key,
         ]),
+        "backtest_initial_equity_usd": settings.backtest_initial_equity_usd,
+        "backtest_assumed_leverage": settings.backtest_assumed_leverage,
+        "backtest_slippage_bps": settings.backtest_slippage_bps,
     }
 
 
@@ -158,9 +141,11 @@ async def analyze(symbol: str, timeframes: Optional[str] = None, run_ai: bool = 
             extras["funding_rate"] = fr
         if oi is not None:
             extras["open_interest"] = oi
-    audit_steps: List[Dict[str, Any]] = []
-    candidate = await generate_signal(analysis, extras=extras, use_ai=run_ai, audit=audit_steps)
-    signal_payload = None if candidate is None else {
+    candidate = await generate_signal(analysis, extras=extras, use_ai=run_ai)
+    return {
+        "analysis": analysis.as_dict(),
+        "extras": extras,
+        "signal": None if candidate is None else {
             "symbol": candidate.symbol,
             "direction": candidate.direction.value,
             "timeframe": candidate.timeframe,
@@ -180,73 +165,9 @@ async def analyze(symbol: str, timeframes: Optional[str] = None, run_ai: bool = 
             "fakeout_risk": candidate.fakeout_risk,
             "setup_reason": candidate.setup_reason,
             "confluences": candidate.confluences,
-            "execution_quality": candidate.execution_quality,
-            "location_score": candidate.location_score,
-            "asymmetry_ratio": candidate.asymmetry_ratio,
-            "delivery_phase": candidate.delivery_phase,
-            "trend_stage": candidate.trend_stage,
             "ai": candidate.ai.as_dict() if candidate.ai else None,
-        }
-    return {
-        "analysis": analysis.as_dict(),
-        "extras": extras,
-        "signal": signal_payload,
-        "signal_audit": _signal_audit_summary(audit_steps),
+        },
     }
-
-
-@router.post("/backtest/portfolio")
-async def run_portfolio_backtest(
-    symbol_limit: int = Query(60, ge=1, le=200),
-    timeframes: Optional[str] = None,
-    bars: int = Query(400, ge=100, le=2000),
-    walk_forward: int = Query(200, ge=1, le=2500),
-    anchor_step: int = Query(2, ge=1, le=20),
-) -> Any:
-    """
-    Walk-forward replay of ``generate_signal`` across ``top_symbols`` (default 60).
-    Returns aggregate win rate, expectancy (R), max drawdown (R), and per-symbol stats.
-    """
-    tfs = [t.strip() for t in timeframes.split(",")] if timeframes else None
-    try:
-        out = await run_portfolio_scanner_backtest(
-            symbol_limit=symbol_limit,
-            timeframes=tfs,
-            bars=bars,
-            walk_forward=walk_forward,
-            anchor_step=anchor_step,
-        )
-        return Response(
-            content=dumps_strict(out).encode("utf-8"),
-            media_type="application/json; charset=utf-8",
-            headers={"X-Apex-Backtest-Encoder": "dumps_strict-v1"},
-        )
-    except Exception as exc:
-        from ..utils.logger import get_logger
-
-        get_logger("apex.api").exception("portfolio backtest failed: %s", exc)
-        body = {
-            "schema_version": 1,
-            "aggregate": {
-                "trades": 0,
-                "closed": 0,
-                "wins": 0,
-                "losses": 0,
-                "open": 0,
-                "win_rate": 0.0,
-                "expectancy_r": 0.0,
-                "max_drawdown_r": 0.0,
-            },
-            "by_symbol": [],
-            "trades": [],
-            "meta": {"error": f"{type(exc).__name__}: {exc}"},
-        }
-        return Response(
-            content=dumps_strict(body).encode("utf-8"),
-            media_type="application/json; charset=utf-8",
-            status_code=500,
-            headers={"X-Apex-Backtest-Encoder": "dumps_strict-v1"},
-        )
 
 
 @router.post("/backtest/{symbol:path}")
@@ -254,39 +175,33 @@ async def run_backtest(
     symbol: str,
     timeframes: Optional[str] = None,
     bars: int = Query(800, ge=200, le=2000),
-    walk_forward: int = Query(200, ge=1, le=2500),
-) -> Any:
+    walk_forward: int = Query(200, ge=50, le=1000),
+) -> Dict[str, Any]:
     if "/" not in symbol and symbol.endswith(settings.quote_currency):
         symbol = f"{symbol[:-len(settings.quote_currency)]}/{settings.quote_currency}"
     tfs = [t.strip() for t in timeframes.split(",")] if timeframes else settings.scan_timeframes
-    try:
-        out = await backtest(symbol, timeframes=tfs, bars=bars, walk_forward=walk_forward)
-        return Response(
-            content=dumps_strict(out).encode("utf-8"),
-            media_type="application/json; charset=utf-8",
-            headers={"X-Apex-Backtest-Encoder": "dumps_strict-v1"},
-        )
-    except Exception as exc:
-        from ..utils.logger import get_logger
+    return await backtest(symbol, timeframes=tfs, bars=bars, walk_forward=walk_forward)
 
-        get_logger("apex.api").exception("backtest failed: %s", exc)
-        body = {
-            "schema_version": BACKTEST_SCHEMA_VERSION,
-            "trades": [],
-            "symbol": symbol,
-            "primary_tf": None,
-            "stats": _stats_skeleton(
-                error=f"{type(exc).__name__}: {exc}",
-                message="Backtest raised an exception; see stats.error and server logs.",
-            ),
-            "meta": _backtest_meta(closed_trades=0, primary_tf=None),
-        }
-        return Response(
-            content=dumps_strict(body).encode("utf-8"),
-            media_type="application/json; charset=utf-8",
-            status_code=500,
-            headers={"X-Apex-Backtest-Encoder": "dumps_strict-v1"},
-        )
+
+@router.post("/backtest/portfolio")
+async def run_portfolio_backtest(
+    symbols: str = Query(..., min_length=3, description="Comma-separated ccxt symbols, e.g. BTC/USDT,ETH/USDT"),
+    timeframes: Optional[str] = None,
+    bars: int = Query(800, ge=200, le=2000),
+    walk_forward: int = Query(200, ge=50, le=1000),
+) -> Dict[str, Any]:
+    syms: List[str] = []
+    for raw in symbols.split(","):
+        s = raw.strip()
+        if not s:
+            continue
+        if "/" not in s and s.endswith(settings.quote_currency):
+            s = f"{s[: -len(settings.quote_currency)]}/{settings.quote_currency}"
+        syms.append(s)
+    if not syms:
+        raise HTTPException(status_code=400, detail="No symbols provided")
+    tfs = [t.strip() for t in timeframes.split(",")] if timeframes else settings.scan_timeframes
+    return await portfolio_backtest(syms, timeframes=tfs, bars=bars, walk_forward=walk_forward)
 
 
 @router.get("/sentiment")

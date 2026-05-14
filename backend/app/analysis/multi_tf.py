@@ -24,7 +24,6 @@ from .divergence import DivergenceSnapshot, detect_divergences
 from .false_breakout import FalseBreakoutResult, detect_false_breakout
 from .indicators import IndicatorSnapshot, compute_indicators
 from .liquidity import LiquiditySnapshot, detect_liquidity
-from .market_phase import DeliveryPhase, TrendMaturity, detect_delivery_phase, detect_trend_maturity
 from .order_flow import OrderFlowSnapshot, detect_order_flow
 from .patterns import PatternHit, detect_patterns, pattern_bias
 from .pd_zones import PDZones, detect_pd
@@ -66,8 +65,6 @@ class TFAnalysis:
     divergences: DivergenceSnapshot
     fake_breakout: FalseBreakoutResult
     vp_advanced: AdvancedVolumeProfile
-    delivery_phase: DeliveryPhase
-    trend_maturity: TrendMaturity
 
     def directional_score(self) -> float:
         """
@@ -146,8 +143,6 @@ class TFAnalysis:
             "divergences": self.divergences.as_dict(),
             "fake_breakout": self.fake_breakout.as_dict(),
             "vp_advanced": self.vp_advanced.as_dict(),
-            "delivery_phase": self.delivery_phase.as_dict(),
-            "trend_maturity": self.trend_maturity.as_dict(),
         }
 
 
@@ -196,8 +191,6 @@ async def analyze_timeframe(symbol: str, timeframe: str, limit: int = 300) -> Op
     divergences = detect_divergences(df)
     fake_breakout = detect_false_breakout(df)
     vp_advanced = compute_advanced_volume_profile(df)
-    delivery_phase = detect_delivery_phase(df, regime, smc, liquidity)
-    trend_maturity = detect_trend_maturity(df, smc)
     return TFAnalysis(
         timeframe=timeframe,
         df=df,
@@ -211,8 +204,6 @@ async def analyze_timeframe(symbol: str, timeframe: str, limit: int = 300) -> Op
         divergences=divergences,
         fake_breakout=fake_breakout,
         vp_advanced=vp_advanced,
-        delivery_phase=delivery_phase,
-        trend_maturity=trend_maturity,
     )
 
 

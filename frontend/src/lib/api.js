@@ -32,4 +32,12 @@ export const api = {
     qs.set('walk_forward', String(walk));
     return jget(`/backtest/${encodeURIComponent(symbol).replace(/%2F/g, '/')}?${qs}`, { method: 'POST' });
   },
+  backtestPortfolio: (symbolsCsv, timeframes, bars = 600, walk = 200) => {
+    const qs = new URLSearchParams();
+    qs.set('symbols', symbolsCsv);
+    if (timeframes) qs.set('timeframes', timeframes);
+    qs.set('bars', String(bars));
+    qs.set('walk_forward', String(walk));
+    return jget(`/backtest/portfolio?${qs}`, { method: 'POST' });
+  },
 };

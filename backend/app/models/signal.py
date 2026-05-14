@@ -86,13 +86,6 @@ class Signal(Base):
     btc_alignment: Mapped[str] = mapped_column(String(24), default="")
     fakeout_risk: Mapped[str] = mapped_column(String(8), default="")
 
-    # Elite-execution context
-    execution_quality: Mapped[float] = mapped_column(Float, default=0.0)
-    location_score: Mapped[float] = mapped_column(Float, default=0.0)
-    asymmetry_ratio: Mapped[float] = mapped_column(Float, default=0.0)
-    delivery_phase: Mapped[str] = mapped_column(String(16), default="")
-    trend_stage: Mapped[str] = mapped_column(String(16), default="")
-
     setup_reason: Mapped[str] = mapped_column(String(2048), default="")
     confluences: Mapped[List[str]] = mapped_column(JSON, default=list)
     ai_summary: Mapped[str] = mapped_column(String(2048), default="")
@@ -141,11 +134,6 @@ class Signal(Base):
             "pd_location": self.pd_location,
             "btc_alignment": self.btc_alignment,
             "fakeout_risk": self.fakeout_risk,
-            "execution_quality": float(self.execution_quality or 0.0),
-            "location_score": float(self.location_score or 0.0),
-            "asymmetry_ratio": float(self.asymmetry_ratio or 0.0),
-            "delivery_phase": self.delivery_phase,
-            "trend_stage": self.trend_stage,
             "setup_reason": self.setup_reason,
             "confluences": self.confluences or [],
             "ai_summary": self.ai_summary,

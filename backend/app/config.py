@@ -130,10 +130,6 @@ class Settings:
     # Fear & Greed (free, alternative.me) and CoinGecko trending (free)
     enable_sentiment: bool = _env_bool("ENABLE_SENTIMENT", True)
 
-    # --- Funding leaderboard (dashboard) ---
-    # Minimum |funding| as a *percent* per funding period (e.g. 0.1 = 0.1%; use 0.5–2.0 for stricter lists).
-    funding_leaderboard_min_pct: float = _env_float("FUNDING_LEADERBOARD_MIN_PCT", 0.1)
-
     # --- Alerts ---
     telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
     telegram_chat_id: str = os.getenv("TELEGRAM_CHAT_ID", "")
@@ -149,23 +145,6 @@ class Settings:
     # Only publish signals at or above this grade. Order: S > A+ > A > B > IGNORE.
     min_setup_grade: str = os.getenv("MIN_SETUP_GRADE", "A+")
 
-    # --- Elite execution gates ---
-    # Minimum Execution Quality Score (0..100) required to publish a signal.
-    # The EQ score blends trade location, asymmetric runway, refinement,
-    # delivery phase, trend maturity, time behaviour, retail-trap, and the
-    # liquidation map. A directionally confident but poorly-located trade
-    # will be rejected here.
-    min_execution_quality: float = _env_float("MIN_EXECUTION_QUALITY", 65.0)
-    # Reject when the runway to the nearest opposing target is smaller than
-    # this number of ATR units (asymmetry guard).
-    min_runway_atr: float = _env_float("MIN_RUNWAY_ATR", 1.8)
-    # Require entry refinement (reclaim / displacement / impulse) unless the
-    # market is clearly in expansion. Set false to soften the filter.
-    require_entry_refinement: bool = _env_bool("REQUIRE_ENTRY_REFINEMENT", True)
-    # If true, break-even only engages once displacement after TP1 confirms.
-    # Otherwise BE engages the moment TP1 is touched (legacy behaviour).
-    smart_breakeven: bool = _env_bool("SMART_BREAKEVEN", True)
-
     # --- Trade lifecycle ---
     # When TP1 is hit, move the stop to entry (break-even).
     enable_breakeven_after_tp1: bool = _env_bool("ENABLE_BREAKEVEN_AFTER_TP1", True)
@@ -175,6 +154,15 @@ class Settings:
 
     # --- HTTP / Networking ---
     http_timeout_seconds: float = _env_float("HTTP_TIMEOUT_SECONDS", 20.0)
+
+    # --- Backtest lab (display / simulation defaults) ---
+    backtest_initial_equity_usd: float = _env_float("BACKTEST_INITIAL_EQUITY_USD", 100_000.0)
+    backtest_assumed_leverage: float = _env_float("BACKTEST_ASSUMED_LEVERAGE", 1.0)
+    backtest_slippage_bps: float = _env_float("BACKTEST_SLIPPAGE_BPS", 2.0)
+    # Anchor-TF bars to wait after a closed trade before a new entry (one active plan at a time).
+    backtest_cooldown_bars_after_close: int = _env_int("BACKTEST_COOLDOWN_BARS_AFTER_CLOSE", 12)
+    # Forward resolution window on anchor TF; OPEN trades block new entries until this passes.
+    backtest_forward_bars: int = _env_int("BACKTEST_FORWARD_BARS", 48)
 
 
 settings = Settings()

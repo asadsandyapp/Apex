@@ -19,19 +19,14 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ..ai.ai_analyst import AIResult, ai_analyst, grade_rank
-from ..analysis.behavior import evaluate_retail_trap, evaluate_time_behavior
 from ..analysis.correlation import correlation
 from ..analysis.derivatives import interpret_derivatives
-from ..analysis.entry_refinement import evaluate_entry_refinement
-from ..analysis.liquidation_map import build_liquidation_map
 from ..analysis.multi_tf import SymbolAnalysis
 from ..analysis.news_filter import evaluate as evaluate_news_filter
 from ..analysis.session import session_for
-from ..analysis.trade_location import evaluate_asymmetry, evaluate_trade_location
 from ..config import settings
 from ..models.signal import SignalDirection
 from ..utils.logger import get_logger
-from .execution_quality import compute_execution_quality, smart_skip_check
 from .risk_manager import TradePlan, build_trade_plan
 
 log = get_logger("apex.signal")
@@ -56,11 +51,6 @@ class GeneratedSignal:
     pd_location: str
     btc_alignment: str
     fakeout_risk: str
-    execution_quality: float = 0.0
-    location_score: float = 0.0
-    asymmetry_ratio: float = 0.0
-    delivery_phase: str = ""
-    trend_stage: str = ""
 
 
 # --------------------------------------------------------------------- #
@@ -253,75 +243,23 @@ def _confluences(analysis: SymbolAnalysis, direction: str) -> List[str]:
 # --------------------------------------------------------------------- #
 # Direction proposal
 # --------------------------------------------------------------------- #
-def _propose_direction_with_note(analysis: SymbolAnalysis) -> tuple[Optional[str], str]:
-    """Return (direction or None, human note — empty when direction is set)."""
+def _propose_direction(analysis: SymbolAnalysis) -> Optional[str]:
     primary = analysis.primary_tf()
     if primary is None:
-        return None, "No primary timeframe (check selected timeframes / data availability)."
+        return None
 
     score = analysis.weighted_score
     htf_bias = analysis.htf_bias
-    edge = 0.35
 
-    if score >= edge:
+    if score >= 0.35:
         if settings.htf_trend_required and htf_bias not in {"bullish", "neutral"}:
-            return None, (
-                f"Edge favors LONG (weighted score {score:+.3f}) but HTF bias is {htf_bias}; "
-                "HTF_TREND_REQUIRED=true blocks counter-trend longs."
-            )
-        return "LONG", ""
-    if score <= -edge:
+            return None
+        return "LONG"
+    if score <= -0.35:
         if settings.htf_trend_required and htf_bias not in {"bearish", "neutral"}:
-            return None, (
-                f"Edge favors SHORT (weighted score {score:+.3f}) but HTF bias is {htf_bias}; "
-                "HTF_TREND_REQUIRED=true blocks counter-trend shorts."
-            )
-        return "SHORT", ""
-    return None, (
-        f"Weighted score {score:+.3f} is inside the flat band "
-        f"(need ≥ +{edge} for LONG or ≤ −{edge} for SHORT)."
-    )
-
-
-def _propose_direction(analysis: SymbolAnalysis) -> Optional[str]:
-    d, _ = _propose_direction_with_note(analysis)
-    return d
-
-
-def _audit_append(
-    audit: Optional[List[Dict[str, Any]]],
-    *,
-    stage: str,
-    ok: bool,
-    detail: str = "",
-    **kwargs: Any,
-) -> None:
-    if audit is None:
-        return
-    row: Dict[str, Any] = {"stage": stage, "ok": ok, "detail": detail}
-    for k, v in kwargs.items():
-        if v is not None:
-            row[k] = v
-    audit.append(row)
-
-
-def _trade_plan_failure_note(analysis: SymbolAnalysis, direction: str) -> str:
-    """Best-effort reason when build_trade_plan returns None (no extra exchange calls)."""
-    primary = analysis.primary_tf()
-    if primary is None:
-        return "No primary timeframe."
-    p = primary.indicators
-    if p.atr <= 0 or p.last_close <= 0:
-        return "Invalid ATR or last close — cannot size risk."
-    if p.atr_pct > settings.max_atr_pct:
-        return (
-            f"ATR% {p.atr_pct:.2f} exceeds MAX_ATR_PCT={settings.max_atr_pct} "
-            "(volatility too high for sized stops)."
-        )
-    return (
-        f"Could not place TP1 at ≥ {settings.min_rr:.2f}:1 vs structured stop "
-        "(liquidity/SMC geometry or risk ≤ 0). Try a higher timeframe or looser MIN_RR."
-    )
+            return None
+        return "SHORT"
+    return None
 
 
 # --------------------------------------------------------------------- #
@@ -414,94 +352,36 @@ async def generate_signal(
     analysis: SymbolAnalysis,
     extras: Optional[Dict[str, Any]] = None,
     use_ai: bool = True,
-    *,
-    audit: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[GeneratedSignal]:
     primary = analysis.primary_tf()
     if primary is None:
-        _audit_append(
-            audit,
-            stage="primary_timeframe",
-            ok=False,
-            detail="No primary timeframe in the ladder (lowest TF missing or failed to load).",
-        )
         return None
-    _audit_append(
-        audit,
-        stage="primary_timeframe",
-        ok=True,
-        detail=f"Primary TF = {primary.timeframe}",
-        timeframe=primary.timeframe,
-    )
 
-    direction, dir_note = _propose_direction_with_note(analysis)
+    direction = _propose_direction(analysis)
     if direction is None:
-        _audit_append(
-            audit,
-            stage="direction",
-            ok=False,
-            detail=dir_note,
-            weighted_score=round(analysis.weighted_score, 4),
-            htf_bias=analysis.htf_bias,
-        )
         return None
-    _audit_append(
-        audit,
-        stage="direction",
-        ok=True,
-        detail=f"Proposed {direction}",
-        direction=direction,
-        weighted_score=round(analysis.weighted_score, 4),
-        htf_bias=analysis.htf_bias,
-    )
 
-    hard_gates: tuple[tuple[str, Any], ...] = (
-        ("regime", _regime_gate),
-        ("premium_discount", _pd_gate),
-        ("false_breakout", _false_breakout_gate),
-        ("order_flow", _order_flow_gate),
-    )
-    for gate_name, gate_fn in hard_gates:
-        veto = gate_fn(analysis, direction)
+    # ----------------- Hard gates ----------------- #
+    for gate in (_regime_gate, _pd_gate, _false_breakout_gate, _order_flow_gate):
+        veto = gate(analysis, direction)
         if veto:
             log.debug("Reject %s %s — %s", analysis.symbol, direction, veto)
-            _audit_append(audit, stage=gate_name, ok=False, detail=veto)
             return None
-        _audit_append(audit, stage=gate_name, ok=True, detail="passed")
 
+    # News / abnormal-volatility filter
     fng = (extras or {}).get("fear_greed") if extras else None
     news = evaluate_news_filter(primary.df, fear_greed_value=fng)
     if news.paused:
         log.debug("Reject %s %s — news filter: %s", analysis.symbol, direction, news.reason)
-        _audit_append(audit, stage="news_filter", ok=False, detail=news.reason)
         return None
-    _audit_append(
-        audit,
-        stage="news_filter",
-        ok=True,
-        detail="passed",
-        confidence_adjust=news.confidence_adjust,
-    )
 
+    # BTC correlation
     corr = correlation.alignment_for(analysis.symbol, direction)
     if not corr["allowed"]:
         log.debug("Reject %s %s — %s", analysis.symbol, direction, corr["reason"])
-        _audit_append(
-            audit,
-            stage="btc_eth_alignment",
-            ok=False,
-            detail=str(corr.get("reason", "blocked")),
-            confidence_adjust=corr.get("confidence_adjust"),
-        )
         return None
-    _audit_append(
-        audit,
-        stage="btc_eth_alignment",
-        ok=True,
-        detail=str(corr.get("reason", "aligned")),
-        confidence_adjust=corr.get("confidence_adjust"),
-    )
 
+    # Build trade plan
     plan = build_trade_plan(
         direction,
         primary.indicators,
@@ -510,177 +390,20 @@ async def generate_signal(
         vp_advanced=primary.vp_advanced,
     )
     if plan is None:
-        note = _trade_plan_failure_note(analysis, direction)
-        _audit_append(
-            audit,
-            stage="trade_plan",
-            ok=False,
-            detail=note,
-            min_rr=settings.min_rr,
-            max_atr_pct=settings.max_atr_pct,
-            atr_pct=round(primary.indicators.atr_pct, 4),
-        )
         return None
-    _audit_append(
-        audit,
-        stage="trade_plan",
-        ok=True,
-        detail=f"Entry/SL/TP1/TP2 sized — RR ≈ {plan.rr}:1 vs MIN_RR {settings.min_rr}",
-        rr=plan.rr,
-        entry=plan.entry,
-        stop_loss=plan.stop_loss,
-        take_profit_1=plan.take_profit_1,
-        tp_sources=getattr(plan, "tp_sources", []),
-    )
 
     confluences = _confluences(analysis, direction)
-    n_conf = len(confluences)
-    if n_conf < 4:
-        _audit_append(
-            audit,
-            stage="confluence_stacking",
-            ok=False,
-            detail=f"Need ≥ 4 independent checklist hits; got {n_conf}.",
-            count=n_conf,
-            confluences=confluences[:30],
-        )
-        return None
-    _audit_append(
-        audit,
-        stage="confluence_stacking",
-        ok=True,
-        detail=f"{n_conf} checklist items before execution extras.",
-        count=n_conf,
-        confluences=confluences[:30],
-    )
-
-    fr = (extras or {}).get("funding_rate")
-    oi = (extras or {}).get("open_interest")
-    prev_oi = (extras or {}).get("prev_open_interest")
-
-    location = evaluate_trade_location(
-        direction,
-        primary.indicators,
-        primary.smc,
-        primary.liquidity,
-        primary.pd_zones,
-    )
-    asymmetry = evaluate_asymmetry(
-        direction,
-        primary.indicators,
-        primary.smc,
-        primary.liquidity,
-        primary.vp_advanced,
-        plan.stop_loss,
-    )
-    refinement = evaluate_entry_refinement(
-        primary.df,
-        direction,
-        primary.smc,
-        primary.liquidity,
-    )
-    time_behavior = evaluate_time_behavior(primary.df, primary.smc, direction)
-    retail_trap = evaluate_retail_trap(
-        primary.df,
-        direction,
-        primary.smc,
-        funding_rate=fr,
-        open_interest=oi,
-        prev_open_interest=prev_oi,
-        trend_extension_score=primary.trend_maturity.extension_score,
-    )
-    nearest_target = plan.take_profit_1
-    lmap = build_liquidation_map(
-        primary.df,
-        primary.smc,
-        primary.liquidity,
-        funding_rate=fr,
-        direction=direction,
-        nearest_target_price=nearest_target,
-    )
-
-    skip, skip_reason = smart_skip_check(
-        direction,
-        location,
-        asymmetry,
-        refinement,
-        primary.delivery_phase,
-        primary.trend_maturity,
-        time_behavior,
-        retail_trap,
-        lmap,
-        min_runway_atr=settings.min_runway_atr,
-        require_refinement=settings.require_entry_refinement,
-    )
-    if skip:
-        log.debug("Reject %s %s — %s", analysis.symbol, direction, skip_reason)
-        _audit_append(
-            audit,
-            stage="smart_skip",
-            ok=False,
-            detail=str(skip_reason or "smart skip veto"),
-        )
-        return None
-    _audit_append(audit, stage="smart_skip", ok=True, detail="passed")
-
-    eq = compute_execution_quality(
-        direction,
-        location,
-        asymmetry,
-        refinement,
-        primary.delivery_phase,
-        primary.trend_maturity,
-        time_behavior,
-        retail_trap,
-        lmap,
-    )
-    if eq.score < settings.min_execution_quality:
-        log.debug(
-            "Reject %s %s — execution quality %.1f < %.1f",
-            analysis.symbol, direction, eq.score, settings.min_execution_quality,
-        )
-        _audit_append(
-            audit,
-            stage="execution_quality",
-            ok=False,
-            detail=f"Composite execution score {eq.score:.1f} < MIN_EXECUTION_QUALITY {settings.min_execution_quality}",
-            score=round(eq.score, 2),
-            min_execution_quality=settings.min_execution_quality,
-        )
-        return None
-    _audit_append(
-        audit,
-        stage="execution_quality",
-        ok=True,
-        detail=f"Execution context score {eq.score:.1f} (location, refinement, traps, runway).",
-        score=round(eq.score, 2),
-    )
-
-    # Promote strong execution context into confluences (visible on signal card).
-    if location.on_htf_structure:
-        confluences.append(f"Trade location: on {location.structure_label}")
-    if asymmetry.ratio and asymmetry.ratio >= 2.5:
-        confluences.append(f"Asymmetric runway ≈ {asymmetry.ratio:.2f}R")
-    if asymmetry.clean_void:
-        confluences.append("Clean liquidity void in trade direction")
-    if refinement.reclaim:
-        confluences.append("Failed-move reclaim (liquidity sweep)")
-    if refinement.displacement.present and refinement.displacement.direction in {"bull", "bear"}:
-        confluences.append(f"Displacement candle {refinement.displacement.body_atr:.2f} ATR")
-    if primary.delivery_phase.phase == "expansion" and primary.delivery_phase.confidence >= 0.6:
-        confluences.append("Delivery phase: expansion")
-    if primary.trend_maturity.stage in {"young", "mature"}:
-        confluences.append(f"Trend stage: {primary.trend_maturity.stage}")
-    if time_behavior.label in {"fast_rejection", "compression_release", "acceptance"}:
-        confluences.append(f"Time behaviour: {time_behavior.label}")
-    if lmap.squeeze_potential:
-        confluences.append("Liquidation cluster in trade direction")
+    if len(confluences) < 4:
+        return None  # institutional grade requires strong stacking
 
     # Session multiplier
     sess = session_for()
     session_adjust = sess.confidence_multiplier
 
     # Derivatives interpretation (funding / OI)
+    fr = (extras or {}).get("funding_rate")
+    oi = (extras or {}).get("open_interest")
+    prev_oi = (extras or {}).get("prev_open_interest")
     price_delta_pct = (extras or {}).get("price_delta_pct")
     deriv = interpret_derivatives(fr, oi, prev_oi, price_delta_pct)
     deriv_adjust = 0
@@ -741,15 +464,6 @@ async def generate_signal(
                 "rr": plan.rr,
             },
             "confluences": confluences,
-            "execution_quality": eq.as_dict(),
-            "trade_location": location.as_dict(),
-            "asymmetry": asymmetry.as_dict(),
-            "entry_refinement": refinement.as_dict(),
-            "delivery_phase": primary.delivery_phase.as_dict(),
-            "trend_maturity": primary.trend_maturity.as_dict(),
-            "time_behavior": time_behavior.as_dict(),
-            "retail_trap": retail_trap.as_dict(),
-            "liquidation_map": lmap.as_dict(),
             "extras": extras or {},
         }
         try:
@@ -757,27 +471,8 @@ async def generate_signal(
         except Exception as exc:
             log.warning("AI analyst error: %s", exc)
             ai_result = None
-            _audit_append(
-                audit,
-                stage="ai_analyst",
-                ok=True,
-                detail=f"call failed (heuristic path only): {exc}",
-            )
-        if ai_result is not None:
-            _audit_append(
-                audit,
-                stage="ai_analyst",
-                ok=True,
-                detail="model returned verdict",
-                verdict=ai_result.verdict,
-                grade=ai_result.grade,
-                confidence_adjust=ai_result.confidence_adjust,
-            )
-    else:
-        reason = "AI disabled for this request" if not use_ai else "no AI budget / keys configured"
-        _audit_append(audit, stage="ai_analyst", ok=True, detail=reason)
 
-    raw_confidence = _confidence_score(
+    confidence = _confidence_score(
         analysis,
         direction,
         plan,
@@ -788,66 +483,15 @@ async def generate_signal(
         derivatives_adjust=deriv_adjust,
         news_adjust=news.confidence_adjust,
     )
-    confidence = max(0.0, min(100.0, 0.65 * raw_confidence + 0.35 * eq.score))
 
     if confidence < settings.min_confidence:
         log.debug("Reject %s %s — confidence %.1f < %.1f", analysis.symbol, direction, confidence, settings.min_confidence)
-        _audit_append(
-            audit,
-            stage="confidence",
-            ok=False,
-            detail=(
-                f"Blended confidence {confidence:.1f}% < MIN_CONFIDENCE {settings.min_confidence}% "
-                f"(heuristic {raw_confidence:.1f}% ×0.65 + execution {eq.score:.1f}% ×0.35)."
-            ),
-            confidence=round(confidence, 2),
-            raw_confidence=round(raw_confidence, 2),
-            min_confidence=settings.min_confidence,
-            execution_quality=round(eq.score, 2),
-        )
         return None
-    _audit_append(
-        audit,
-        stage="confidence",
-        ok=True,
-        detail=(
-            f"Blended {confidence:.1f}% (heuristic {raw_confidence:.1f}% + execution quality); "
-            f"gate ≥ {settings.min_confidence}%."
-        ),
-        confidence=round(confidence, 2),
-        raw_confidence=round(raw_confidence, 2),
-        execution_quality=round(eq.score, 2),
-    )
 
     if ai_result is not None and ai_result.verdict == "NO_TRADE":
-        _audit_append(
-            audit,
-            stage="ai_verdict_gate",
-            ok=False,
-            detail="AI verdict is NO_TRADE — setup rejected at model gate.",
-            verdict=ai_result.verdict,
-        )
         return None
     if ai_result is not None and ai_result.verdict not in {direction, "NO_TRADE"} and ai_result.confidence_adjust < 0:
-        _audit_append(
-            audit,
-            stage="ai_verdict_gate",
-            ok=False,
-            detail=(
-                f"AI favors {ai_result.verdict} vs proposed {direction} "
-                f"with negative confidence_adjust ({ai_result.confidence_adjust})."
-            ),
-            verdict=ai_result.verdict,
-        )
         return None
-    if ai_result is not None:
-        _audit_append(
-            audit,
-            stage="ai_verdict_gate",
-            ok=True,
-            detail=f"AI verdict compatible ({ai_result.verdict}).",
-            verdict=ai_result.verdict,
-        )
 
     # ----------------- Grade ----------------- #
     deterministic = _deterministic_grade(confluences, confidence, plan)
@@ -864,41 +508,7 @@ async def generate_signal(
     min_grade = settings.min_setup_grade.upper().strip()
     if grade_rank(grade) < grade_rank(min_grade):
         log.debug("Reject %s %s — grade %s < %s", analysis.symbol, direction, grade, min_grade)
-        _audit_append(
-            audit,
-            stage="setup_grade",
-            ok=False,
-            detail=f"Final grade {grade} below MIN_SETUP_GRADE {min_grade}.",
-            grade=grade,
-            deterministic_grade=deterministic,
-            ai_grade=ai_grade,
-            min_setup_grade=min_grade,
-        )
         return None
-    _audit_append(
-        audit,
-        stage="setup_grade",
-        ok=True,
-        detail=f"Grade {grade} meets MIN_SETUP_GRADE {min_grade} (deterministic={deterministic}, ai={ai_grade}).",
-        grade=grade,
-        deterministic_grade=deterministic,
-        ai_grade=ai_grade,
-    )
-
-    _audit_append(
-        audit,
-        stage="accepted",
-        ok=True,
-        detail=(
-            f"All gates passed — setup grade {grade}, RR {plan.rr:.2f}:1 vs MIN_RR {settings.min_rr}, "
-            f"confidence {confidence:.1f}%, {len(confluences)} confluence tags (incl. execution context)."
-        ),
-        grade=grade,
-        rr=plan.rr,
-        confidence=round(confidence, 2),
-        confluence_count=len(confluences),
-        execution_quality=round(eq.score, 2),
-    )
 
     setup_reason = " · ".join(confluences[:6])
     if ai_result and ai_result.summary:
@@ -908,23 +518,6 @@ async def generate_signal(
 
     pd_loc = primary.pd_zones.location if primary.pd_zones else ""
     fakeout_risk = ai_result.fakeout_risk if ai_result else ("medium" if primary.fake_breakout.risk_score > 0.4 else "low")
-
-    extras_out = {
-        **(extras or {}),
-        "derivatives": deriv.as_dict(),
-        "session": sess.as_dict(),
-        "correlation": corr,
-        "news_filter": news.as_dict(),
-        "execution_quality": eq.as_dict(),
-        "trade_location": location.as_dict(),
-        "asymmetry": asymmetry.as_dict(),
-        "entry_refinement": refinement.as_dict(),
-        "delivery_phase": primary.delivery_phase.as_dict(),
-        "trend_maturity": primary.trend_maturity.as_dict(),
-        "time_behavior": time_behavior.as_dict(),
-        "retail_trap": retail_trap.as_dict(),
-        "liquidation_map": lmap.as_dict(),
-    }
 
     return GeneratedSignal(
         symbol=analysis.symbol,
@@ -937,16 +530,11 @@ async def generate_signal(
         ai=ai_result,
         indicators=primary.indicators.as_dict(),
         timeframes={tf: ta.as_dict() for tf, ta in analysis.timeframes.items()},
-        extras=extras_out,
+        extras={**(extras or {}), "derivatives": deriv.as_dict(), "session": sess.as_dict(), "correlation": corr, "news_filter": news.as_dict()},
         setup_grade=grade,
         market_regime=primary.regime.label,
         session=sess.session,
         pd_location=pd_loc,
         btc_alignment=corr["reason"],
         fakeout_risk=fakeout_risk,
-        execution_quality=round(eq.score, 2),
-        location_score=round(location.score, 3),
-        asymmetry_ratio=round(asymmetry.ratio, 3) if asymmetry.ratio is not None else 0.0,
-        delivery_phase=primary.delivery_phase.phase,
-        trend_stage=primary.trend_maturity.stage,
     )

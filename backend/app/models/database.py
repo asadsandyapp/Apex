@@ -42,12 +42,6 @@ def _migrate_signals_schema_sqlite(sync_conn) -> None:
         ("pd_location", "VARCHAR(16) NOT NULL DEFAULT ''"),
         ("btc_alignment", "VARCHAR(24) NOT NULL DEFAULT ''"),
         ("fakeout_risk", "VARCHAR(8) NOT NULL DEFAULT ''"),
-        # Elite execution (v0.4)
-        ("execution_quality", "FLOAT NOT NULL DEFAULT 0.0"),
-        ("location_score", "FLOAT NOT NULL DEFAULT 0.0"),
-        ("asymmetry_ratio", "FLOAT NOT NULL DEFAULT 0.0"),
-        ("delivery_phase", "VARCHAR(16) NOT NULL DEFAULT ''"),
-        ("trend_stage", "VARCHAR(16) NOT NULL DEFAULT ''"),
     ]
     for name, ddl in additions:
         if name not in existing:

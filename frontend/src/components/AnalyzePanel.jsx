@@ -1,24 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api } from '../lib/api.js';
-import { toAnalyzeInputSymbol } from '../lib/symbols.js';
 
 const QUICK = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'AVAXUSDT'];
 const TFS = ['5m', '15m', '1h', '4h', '1d'];
 
-export default function AnalyzePanel({ analyzeJump }) {
+export default function AnalyzePanel() {
   const [sym, setSym] = useState('BTCUSDT');
   const [tfs, setTfs] = useState(['15m', '1h', '4h']);
   const [useAi, setUseAi] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [result, setResult] = useState(null);
-
-  useEffect(() => {
-    if (!analyzeJump?.sym) return;
-    setSym(toAnalyzeInputSymbol(analyzeJump.sym));
-    setResult(null);
-    setErr('');
-  }, [analyzeJump?.id, analyzeJump?.sym]);
 
   const toggleTf = (t) => setTfs((cur) => cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]);
 
@@ -35,7 +27,7 @@ export default function AnalyzePanel({ analyzeJump }) {
   };
 
   return (
-    <div id="apex-analyze-panel" className="card p-4">
+    <div className="card p-4">
       <div className="font-mono text-[10px] tracking-widest text-text2 mb-3">ON-DEMAND ANALYSIS</div>
       <div className="flex flex-wrap gap-2 items-stretch">
         <input
@@ -103,9 +95,6 @@ export default function AnalyzePanel({ analyzeJump }) {
                   <span className="chip-gold">{result.signal.confidence.toFixed(1)}%</span>
                   <span className="chip-cyan">1:{result.signal.rr.toFixed(2)}</span>
                   <span className="chip-mute">{result.signal.timeframe}</span>
-                  {result.signal.setup_grade ? (
-                    <span className="chip-mute font-mono text-[10px]">{result.signal.setup_grade}</span>
-                  ) : null}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-2 text-[12px] font-mono">
                   <Row k="Entry" v={result.signal.entry} accent="cyan" />
@@ -113,42 +102,11 @@ export default function AnalyzePanel({ analyzeJump }) {
                   <Row k="TP1"   v={result.signal.take_profit_1} accent="green" />
                   <Row k="TP2"   v={result.signal.take_profit_2} accent="green" />
                 </div>
-                {(result.signal.tp_sources?.length > 0) && (
-                  <div className="text-[10px] font-mono text-text2 mb-2">
-                    TP logic: {result.signal.tp_sources.join(' · ')}
-                  </div>
-                )}
-                {(result.signal.execution_quality != null) && (
-                  <div className="text-[10px] font-mono text-text2 mb-2">
-                    Execution quality {Number(result.signal.execution_quality).toFixed(1)}
-                    {result.signal.location_score != null && ` · location ${Number(result.signal.location_score).toFixed(2)}`}
-                    {result.signal.asymmetry_ratio != null && Number(result.signal.asymmetry_ratio) > 0
-                      ? ` · asymmetry ≈ ${Number(result.signal.asymmetry_ratio).toFixed(2)}R`
-                      : ''}
-                  </div>
-                )}
-                {result.signal.setup_reason && (
-                  <p className="text-text text-[12px] leading-relaxed border-t border-line/50 pt-2 mb-2">
-                    <span className="text-text2 font-mono text-[10px] tracking-widest">WHY · </span>
-                    {result.signal.setup_reason}
-                  </p>
-                )}
-                <div className="font-mono text-[10px] tracking-widest text-text2 mb-1.5">CONFLUENCES</div>
                 <div className="flex flex-wrap gap-1.5 mb-2">
                   {(result.signal.confluences || []).map((c, i) => (
                     <span key={i} className="chip-cyan">{c}</span>
                   ))}
                 </div>
-                {result.signal.ai?.key_drivers?.length > 0 && (
-                  <div className="border-t border-line/50 pt-2 mt-1">
-                    <div className="font-mono text-[10px] tracking-widest text-text2 mb-1">AI KEY DRIVERS</div>
-                    <ul className="text-[11px] text-text2 space-y-0.5 list-disc pl-4">
-                      {result.signal.ai.key_drivers.map((d, i) => (
-                        <li key={i}>{d}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
                 {result.signal.ai?.summary && (
                   <p className="text-text2 text-[12px] leading-relaxed border-t border-line/50 pt-2 mt-1">
                     <span className="text-text2 font-mono text-[10px] tracking-widest">AI · </span>
@@ -158,102 +116,20 @@ export default function AnalyzePanel({ analyzeJump }) {
               </div>
             ) : (
               <div className="card p-3 bg-bg2/50">
-                <div className="font-mono text-[10px] tracking-widest text-gold">NO SIGNAL · engine did not publish</div>
+                <div className="font-mono text-[10px] tracking-widest text-gold">NO SIGNAL · gating thresholds not met</div>
                 <p className="text-text2 text-[12px] mt-2">
                   Multi-TF score: <span className="font-mono text-text">{result.analysis.weighted_score}</span> ·
                   HTF bias: <span className="font-mono text-text">{result.analysis.htf_bias}</span>
                 </p>
-                {result.signal_audit?.blocked_stage ? (
-                  <div className="mt-3 rounded border border-gold/35 bg-gold/5 px-3 py-2">
-                    <div className="font-mono text-[10px] tracking-widest text-gold mb-1">
-                      BLOCKED AT · {stageTitle(result.signal_audit.blocked_stage)}
-                    </div>
-                    <p className="text-text text-[12px] leading-relaxed font-mono">
-                      {result.signal_audit.blocked_detail || 'See pipeline below.'}
-                    </p>
-                  </div>
-                ) : result.signal_audit?.steps?.length ? (
-                  <p className="text-text2 text-[11px] mt-2 leading-relaxed">
-                    See pipeline log — no single failure flag (unexpected empty blocker).
-                  </p>
-                ) : (
-                  <p className="text-text2 text-[11px] mt-2 leading-relaxed">
-                    No pipeline log returned. Is the backend up to date?
-                  </p>
-                )}
-              </div>
-            )}
-            {result.signal_audit?.steps?.length > 0 && (
-              <div className="mt-3 rounded border border-line/40 bg-bg2/30 px-3 py-2">
-                {result.signal ? (
-                  <div className="text-[11px] text-text2 leading-relaxed mb-1">
-                    <span className="font-mono text-[10px] text-cyan tracking-widest">PIPELINE · </span>
-                    All automated gates passed for this direction. RR uses structured stop vs liquidity/SMC targets ({result.signal.tp_sources?.join(' · ') || 'TP1 = first valid target ≥ MIN_RR'}).
-                  </div>
-                ) : null}
-                <AuditSteps steps={result.signal_audit.steps} />
+                <p className="text-text2 text-[11px] mt-1 leading-relaxed">
+                  Either the confluence stack is too thin, the proposed direction conflicts with the higher-timeframe bias, or the 1:3 RR target couldn't be reached while keeping the stop beyond structure.
+                </p>
               </div>
             )}
           </div>
         </div>
       )}
     </div>
-  );
-}
-
-function stageTitle(stage) {
-  const labels = {
-    primary_timeframe: 'Primary timeframe',
-    direction: 'Directional edge vs HTF',
-    regime: 'Regime gate',
-    premium_discount: 'Premium / discount (PD)',
-    false_breakout: 'False breakout filter',
-    order_flow: 'Order flow alignment',
-    news_filter: 'News & volatility filter',
-    btc_eth_alignment: 'BTC / ETH alignment',
-    trade_plan: 'Risk-reward geometry',
-    confluence_stacking: 'Confluence checklist',
-    smart_skip: 'Smart skip (location / maturity)',
-    execution_quality: 'Execution quality score',
-    ai_analyst: 'AI analyst',
-    confidence: 'Confidence blend',
-    ai_verdict_gate: 'AI verdict gate',
-    setup_grade: 'Setup grade vs MIN_SETUP_GRADE',
-    accepted: 'Accepted',
-  };
-  return labels[stage] || stage;
-}
-
-function AuditSteps({ steps }) {
-  if (!steps?.length) return null;
-  return (
-    <details className="mt-2 group">
-      <summary className="text-[10px] font-mono text-cyan cursor-pointer tracking-widest select-none">
-        Full pipeline ({steps.length} checks)
-      </summary>
-      <ol className="mt-2 space-y-2 pl-4 list-decimal text-[11px] font-mono text-text2 leading-snug max-h-[320px] overflow-y-auto scrollbar-thin">
-        {steps.map((s, i) => (
-          <li key={i} className="pl-1">
-            <span className={s.ok ? 'text-green' : 'text-gold'}>{s.ok ? 'PASS' : 'FAIL'}</span>
-            <span className="text-text2"> · </span>
-            <span className="text-text">{stageTitle(s.stage)}</span>
-            {s.detail ? (
-              <div className="text-text2 mt-0.5 whitespace-pre-wrap break-words">{s.detail}</div>
-            ) : null}
-            {Array.isArray(s.confluences) && s.confluences.length > 0 ? (
-              <ul className="mt-1 space-y-0.5 pl-2 border-l border-line/40 ml-1">
-                {s.confluences.slice(0, 12).map((c, j) => (
-                  <li key={j} className="text-[10px] text-text2/90">• {c}</li>
-                ))}
-                {s.confluences.length > 12 ? (
-                  <li className="text-[10px] text-text2/60">… +{s.confluences.length - 12} more</li>
-                ) : null}
-              </ul>
-            ) : null}
-          </li>
-        ))}
-      </ol>
-    </details>
   );
 }
 

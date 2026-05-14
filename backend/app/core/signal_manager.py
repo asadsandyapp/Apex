@@ -111,7 +111,6 @@ def _simulate_price_path(
     enable_breakeven: bool = True,
     enable_trailing: bool = True,
     trailing_mult: float = 2.0,
-    smart_breakeven: bool = True,
 ) -> PathResult:
     """
     Walk candles in chronological order.
@@ -119,11 +118,9 @@ def _simulate_price_path(
     * Entry fill: LONG when ``low <= entry``; SHORT when ``high >= entry``.
     * After fill, same bar can resolve TP/SL using wicks. If both touch,
       **stop loss is assumed first** (conservative intrabar ordering).
-    * After TP1 touches, optionally move stop to entry (break-even). When
-      ``smart_breakeven=True`` the BE move waits for **a confirming close
-      beyond TP1 in the trade direction** instead of triggering on the wick —
-      this avoids the classic "TP1 wick → BE stop-out" trap. Trailing then
-      tightens the stop by ``trailing_mult * ATR`` from the running MFE.
+    * After TP1 touches, optionally move stop to entry (break-even). After that,
+      optionally trail the stop by ``trailing_mult * ATR`` from the running
+      MFE high (LONG) or low (SHORT) of every following bar.
     * Exit prices are always the **signal** SL / TP prices when those levels
       are touched (not intra-bar mid prices).
     """
@@ -133,12 +130,10 @@ def _simulate_price_path(
     be_active = False
     trail_active = False
     running_extreme: Optional[float] = None
-    be_pending = False  # waiting for a confirming close past TP1 when smart_breakeven
 
     for ts, row in df.iterrows():
         hi = float(row["high"])
         lo = float(row["low"])
-        cl = float(row["close"])
 
         if entry_filled_at is None:
             if direction == SignalDirection.LONG and lo <= entry:
@@ -147,24 +142,6 @@ def _simulate_price_path(
                 entry_filled_at = ts
             else:
                 continue
-
-        # Smart BE confirmation: a closed bar past TP1 (LONG: close >= TP1)
-        # promotes the BE/trailing state we marked pending on the wick bar.
-        if be_pending:
-            if direction == SignalDirection.LONG and cl >= tp1:
-                if enable_breakeven:
-                    current_stop = max(current_stop, float(entry))
-                    be_active = True
-                if enable_trailing:
-                    trail_active = True
-                be_pending = False
-            elif direction == SignalDirection.SHORT and cl <= tp1:
-                if enable_breakeven:
-                    current_stop = min(current_stop, float(entry))
-                    be_active = True
-                if enable_trailing:
-                    trail_active = True
-                be_pending = False
 
         # Trailing-stop update *before* hit-detection for this bar:
         # the trail follows the prior bar's extreme.
@@ -193,21 +170,11 @@ def _simulate_price_path(
                 )
             if hi >= tp1 and tp1_hit_at is None:
                 tp1_hit_at = ts
-                if smart_breakeven:
-                    if cl >= tp1:
-                        if enable_breakeven:
-                            current_stop = max(current_stop, float(entry))
-                            be_active = True
-                        if enable_trailing:
-                            trail_active = True
-                    else:
-                        be_pending = True
-                else:
-                    if enable_breakeven:
-                        current_stop = max(current_stop, float(entry))
-                        be_active = True
-                    if enable_trailing:
-                        trail_active = True
+                if enable_breakeven:
+                    current_stop = max(current_stop, float(entry))
+                    be_active = True
+                if enable_trailing:
+                    trail_active = True
         else:
             running_extreme = min(running_extreme, lo) if running_extreme is not None else lo
             if trail_active and atr_series is not None:
@@ -233,21 +200,11 @@ def _simulate_price_path(
                 )
             if lo <= tp1 and tp1_hit_at is None:
                 tp1_hit_at = ts
-                if smart_breakeven:
-                    if cl <= tp1:
-                        if enable_breakeven:
-                            current_stop = min(current_stop, float(entry))
-                            be_active = True
-                        if enable_trailing:
-                            trail_active = True
-                    else:
-                        be_pending = True
-                else:
-                    if enable_breakeven:
-                        current_stop = min(current_stop, float(entry))
-                        be_active = True
-                    if enable_trailing:
-                        trail_active = True
+                if enable_breakeven:
+                    current_stop = min(current_stop, float(entry))
+                    be_active = True
+                if enable_trailing:
+                    trail_active = True
 
     return PathResult(
         entry_filled_at, None, None, None,
@@ -330,11 +287,6 @@ async def persist_signal(generated: GeneratedSignal) -> Optional[Signal]:
             pd_location=getattr(generated, "pd_location", "") or "",
             btc_alignment=getattr(generated, "btc_alignment", "") or "",
             fakeout_risk=getattr(generated, "fakeout_risk", "") or "",
-            execution_quality=float(getattr(generated, "execution_quality", 0.0) or 0.0),
-            location_score=float(getattr(generated, "location_score", 0.0) or 0.0),
-            asymmetry_ratio=float(getattr(generated, "asymmetry_ratio", 0.0) or 0.0),
-            delivery_phase=getattr(generated, "delivery_phase", "") or "",
-            trend_stage=getattr(generated, "trend_stage", "") or "",
             setup_reason=generated.setup_reason,
             confluences=generated.confluences,
             ai_summary=generated.ai.summary if generated.ai else "",
@@ -391,7 +343,6 @@ async def update_active_signals() -> None:
                 enable_breakeven=settings.enable_breakeven_after_tp1,
                 enable_trailing=settings.enable_atr_trailing,
                 trailing_mult=settings.atr_trailing_multiplier,
-                smart_breakeven=settings.smart_breakeven,
             )
 
             last_close = float(df["close"].iloc[-1])

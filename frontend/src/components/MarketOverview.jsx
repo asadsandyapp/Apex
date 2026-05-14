@@ -1,20 +1,3 @@
-function formatFundingPct(pct) {
-  const n = Number(pct);
-  if (!Number.isFinite(n)) return '—';
-  const s = n >= 0 ? '+' : '';
-  return `${s}${n.toFixed(3)}%`;
-}
-
-function tickLabel(ts) {
-  if (!ts) return '';
-  try {
-    const d = new Date(typeof ts === 'number' ? ts * 1000 : ts);
-    return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return '';
-  }
-}
-
 export default function MarketOverview({ overview, onPick }) {
   if (!overview) {
     return (
@@ -29,12 +12,6 @@ export default function MarketOverview({ overview, onPick }) {
   const bearPct = total ? (overview.bearish_count / total) * 100 : 0;
   const neutPct = 100 - bullPct - bearPct;
   const corr = overview.correlation || {};
-  const thr = overview.funding_threshold_pct ?? 0.1;
-  const fundingScope = overview.funding_leaderboard_scope;
-  const fundingScopeLabel =
-    fundingScope === 'binance_usdt_m_all' ? 'Binance USDT-M' : 'scanned';
-  const posFund = overview.top_funding_positive || [];
-  const negFund = overview.top_funding_negative || [];
 
   return (
     <div className="card p-4">
@@ -79,15 +56,9 @@ export default function MarketOverview({ overview, onPick }) {
           <div className="font-mono text-[9px] tracking-widest text-green mb-1.5">TOP BULL</div>
           <ul className="space-y-1">
             {(overview.top_bullish || []).slice(0, 5).map((r, i) => (
-              <li key={i}>
-                <button
-                  type="button"
-                  onClick={() => onPick?.(r.symbol)}
-                  className="w-full text-left text-[11px] font-mono text-text bg-transparent border-0 p-0 cursor-pointer rounded hover:bg-cyan/10 hover:text-cyan flex justify-between gap-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan"
-                >
-                  <span className="truncate">{r.symbol}</span>
-                  <span className="text-green shrink-0">+{(r.score * 100).toFixed(0)}</span>
-                </button>
+              <li key={i} onClick={() => onPick?.(r.symbol)} className="text-[11px] font-mono text-text cursor-pointer hover:text-cyan flex justify-between">
+                <span>{r.symbol}</span>
+                <span className="text-green">+{(r.score * 100).toFixed(0)}</span>
               </li>
             ))}
           </ul>
@@ -96,74 +67,13 @@ export default function MarketOverview({ overview, onPick }) {
           <div className="font-mono text-[9px] tracking-widest text-red mb-1.5">TOP BEAR</div>
           <ul className="space-y-1">
             {(overview.top_bearish || []).slice(0, 5).map((r, i) => (
-              <li key={i}>
-                <button
-                  type="button"
-                  onClick={() => onPick?.(r.symbol)}
-                  className="w-full text-left text-[11px] font-mono text-text bg-transparent border-0 p-0 cursor-pointer rounded hover:bg-cyan/10 hover:text-cyan flex justify-between gap-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan"
-                >
-                  <span className="truncate">{r.symbol}</span>
-                  <span className="text-red shrink-0">{(r.score * 100).toFixed(0)}</span>
-                </button>
+              <li key={i} onClick={() => onPick?.(r.symbol)} className="text-[11px] font-mono text-text cursor-pointer hover:text-cyan flex justify-between">
+                <span>{r.symbol}</span>
+                <span className="text-red">{(r.score * 100).toFixed(0)}</span>
               </li>
             ))}
           </ul>
         </div>
-      </div>
-
-      <div className="mt-4 pt-4 border-t border-line/30">
-        <div className="flex items-center justify-between mb-2">
-          <div className="font-mono text-[10px] tracking-widest text-text2">FUNDING (PERP)</div>
-          <div className="font-mono text-[9px] text-text2/80">
-            |f| ≥ {thr}% · {fundingScopeLabel} · {tickLabel(overview.tick_at)}
-          </div>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <div className="font-mono text-[9px] tracking-widest text-green mb-1.5">TOP + FUNDING</div>
-            <ul className="space-y-1">
-              {posFund.length === 0 && (
-                <li className="text-[10px] font-mono text-text2">None above threshold</li>
-              )}
-              {posFund.map((r, i) => (
-                <li key={i}>
-                  <button
-                    type="button"
-                    onClick={() => onPick?.(r.symbol)}
-                    className="w-full text-left text-[11px] font-mono text-text bg-transparent border-0 p-0 cursor-pointer rounded hover:bg-cyan/10 hover:text-cyan flex justify-between gap-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan"
-                  >
-                    <span className="truncate">{r.symbol}</span>
-                    <span className="text-green shrink-0">{formatFundingPct(r.funding_pct)}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div>
-            <div className="font-mono text-[9px] tracking-widest text-red mb-1.5">TOP − FUNDING</div>
-            <ul className="space-y-1">
-              {negFund.length === 0 && (
-                <li className="text-[10px] font-mono text-text2">None above threshold</li>
-              )}
-              {negFund.map((r, i) => (
-                <li key={i}>
-                  <button
-                    type="button"
-                    onClick={() => onPick?.(r.symbol)}
-                    className="w-full text-left text-[11px] font-mono text-text bg-transparent border-0 p-0 cursor-pointer rounded hover:bg-cyan/10 hover:text-cyan flex justify-between gap-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan"
-                  >
-                    <span className="truncate">{r.symbol}</span>
-                    <span className="text-red shrink-0">{formatFundingPct(r.funding_pct)}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-        <p className="text-[9px] font-mono text-text2/70 mt-2 leading-relaxed">
-          Ranks by |funding| across {fundingScopeLabel.toLowerCase()} each tick. Set{' '}
-          <span className="text-text2">FUNDING_LEADERBOARD_MIN_PCT</span> in backend env (e.g. 0.05–0.2 to match Binance-style lists).
-        </p>
       </div>
     </div>
   );
