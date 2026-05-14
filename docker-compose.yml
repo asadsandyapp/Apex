@@ -1,0 +1,25 @@
+services:
+  backend:
+    build: ./backend
+    container_name: apex-backend
+    restart: unless-stopped
+    env_file: ./backend/.env
+    # Never mount a volume on /app — it hides the image's COPY app/ and you
+    # keep stale code after rebuild. For SQLite persistence, set DATABASE_URL
+    # in backend/.env to: sqlite+aiosqlite:///./data/apex_signals.db
+    volumes:
+      - apex-db-data:/app/data
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build: ./frontend
+    container_name: apex-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+volumes:
+  apex-db-data: {}

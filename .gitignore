@@ -1,0 +1,27 @@
+# Local DB
+*.db
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Node
+node_modules/
+.next/
+dist/
+build/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

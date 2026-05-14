@@ -1,0 +1,698 @@
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APEX · Pro Signal Engine</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600;700&family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg:#020408; --bg1:#060d14; --bg2:#0a1520; --bg3:#0f1e2e;
+  --line:#132030; --line2:#1a2d40;
+  --cyan:#00d4ff; --cyan2:#0090cc;
+  --green:#00e676; --green2:#00a152;
+  --red:#ff1744; --red2:#b71c1c;
+  --gold:#ffc400;
+  --text:#cdd9e5; --text2:#7a99b0; --text3:#3d5a6e;
+  --mono:'IBM Plex Mono',monospace;
+  --display:'Bebas Neue',sans-serif;
+  --body:'DM Sans',sans-serif;
+}
+*{margin:0;padding:0;box-sizing:border-box;}
+body{background:var(--bg);color:var(--text);font-family:var(--body);min-height:100vh;overflow-x:hidden;}
+body::after{content:'';position:fixed;inset:0;background:repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(0,0,0,0.06) 2px,rgba(0,0,0,0.06) 4px);pointer-events:none;z-index:9999;}
+.orb{position:fixed;border-radius:50%;filter:blur(130px);pointer-events:none;z-index:0;}
+.orb.a{width:500px;height:500px;background:rgba(0,212,255,0.04);top:-100px;left:-100px;}
+.orb.b{width:400px;height:400px;background:rgba(0,230,118,0.03);bottom:0;right:0;}
+.wrap{max-width:980px;margin:0 auto;padding:28px 20px;position:relative;z-index:1;}
+ 
+/* Header */
+.hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:32px;padding-bottom:18px;border-bottom:1px solid var(--line);}
+.hdr-left{display:flex;align-items:center;gap:14px;}
+.logo-hex{width:44px;height:44px;background:linear-gradient(135deg,var(--cyan),var(--cyan2));clip-path:polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%);display:flex;align-items:center;justify-content:center;font-family:var(--display);font-size:18px;color:#000;}
+.logo-name{font-family:var(--display);font-size:32px;letter-spacing:4px;color:var(--cyan);line-height:1;}
+.logo-tag{font-family:var(--mono);font-size:9px;color:var(--text3);letter-spacing:3px;margin-top:2px;}
+.live-pill{display:flex;align-items:center;gap:7px;background:var(--bg1);border:1px solid var(--line);border-radius:6px;padding:8px 14px;}
+.live-dot{width:6px;height:6px;border-radius:50%;background:var(--green);animation:blink 2s infinite;}
+@keyframes blink{0%,100%{opacity:1;}50%{opacity:.3;}}
+.live-txt{font-family:var(--mono);font-size:10px;color:var(--text2);letter-spacing:1px;}
+ 
+/* API row */
+.api-row{display:flex;gap:10px;align-items:stretch;margin-bottom:20px;}
+.api-tag{background:var(--bg2);border:1px solid var(--line2);border-radius:8px;padding:0 14px;display:flex;align-items:center;font-family:var(--mono);font-size:10px;color:var(--text3);letter-spacing:2px;white-space:nowrap;}
+.api-inp{flex:1;background:var(--bg1);border:1px solid var(--line2);border-radius:8px;color:var(--text);font-family:var(--mono);font-size:12px;padding:12px 16px;outline:none;transition:border-color .2s;}
+.api-inp:focus{border-color:var(--cyan);}
+.api-inp::placeholder{color:var(--text3);}
+ 
+/* Search panel */
+.search-panel{background:linear-gradient(135deg,var(--bg1),var(--bg2));border:1px solid var(--line2);border-radius:14px;padding:26px;margin-bottom:22px;}
+.sp-label{font-family:var(--mono);font-size:10px;color:var(--text3);letter-spacing:3px;margin-bottom:18px;display:flex;align-items:center;gap:10px;}
+.sp-label::after{content:'';flex:1;height:1px;background:var(--line);}
+.sp-row{display:flex;gap:10px;align-items:stretch;}
+.sym-inp{flex:1;background:var(--bg);border:1px solid var(--line2);border-radius:10px;color:var(--text);font-family:var(--display);font-size:22px;letter-spacing:3px;padding:15px 20px;outline:none;text-transform:uppercase;transition:border-color .2s,box-shadow .2s;}
+.sym-inp:focus{border-color:var(--cyan);box-shadow:0 0 0 3px rgba(0,212,255,.08);}
+.sym-inp::placeholder{color:var(--text3);font-size:18px;}
+.tf-grp{display:flex;gap:6px;}
+.tf-btn{background:var(--bg);border:1px solid var(--line2);color:var(--text2);font-family:var(--mono);font-size:11px;padding:0 15px;border-radius:8px;cursor:pointer;transition:all .15s;letter-spacing:1px;white-space:nowrap;}
+.tf-btn.on{background:rgba(0,212,255,.1);border-color:var(--cyan);color:var(--cyan);}
+.scan-btn{background:linear-gradient(135deg,var(--cyan),var(--cyan2));border:none;color:#000;font-family:var(--display);font-size:18px;letter-spacing:3px;padding:0 32px;border-radius:10px;cursor:pointer;transition:opacity .2s,transform .1s;min-width:130px;}
+.scan-btn:hover{opacity:.9;}
+.scan-btn:active{transform:scale(.98);}
+.scan-btn:disabled{opacity:.35;cursor:not-allowed;}
+.quick{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;}
+.qb{background:var(--bg);border:1px solid var(--line);color:var(--text3);font-family:var(--mono);font-size:10px;padding:5px 12px;border-radius:5px;cursor:pointer;transition:all .15s;letter-spacing:1px;}
+.qb:hover{border-color:var(--cyan);color:var(--cyan);}
+ 
+/* Loader */
+.loader{display:none;text-align:center;padding:56px 20px;}
+.loader.on{display:block;}
+.spin{width:54px;height:54px;border:2px solid var(--line2);border-top-color:var(--cyan);border-right-color:var(--cyan);border-radius:50%;animation:rot .85s linear infinite;margin:0 auto 18px;}
+@keyframes rot{to{transform:rotate(360deg);}}
+.loader-name{font-family:var(--display);font-size:22px;letter-spacing:4px;color:var(--cyan);margin-bottom:14px;}
+.steps{list-style:none;text-align:left;display:inline-block;}
+.steps li{font-family:var(--mono);font-size:11px;color:var(--text3);padding:3px 0;letter-spacing:.5px;transition:color .3s;}
+.steps li::before{content:'› ';}
+.steps li.done{color:var(--green);}
+.steps li.act{color:var(--cyan);}
+ 
+/* Error */
+.err{display:none;background:rgba(255,23,68,.08);border:1px solid rgba(255,23,68,.3);border-radius:10px;padding:14px 18px;margin-bottom:18px;font-family:var(--mono);font-size:12px;color:var(--red);}
+.err.on{display:block;}
+ 
+/* Result */
+.res{display:none;animation:up .4s ease;}
+.res.on{display:block;}
+@keyframes up{from{opacity:0;transform:translateY(10px);}to{opacity:1;transform:translateY(0);}}
+ 
+/* Ticker bar */
+.tbar{background:var(--bg1);border:1px solid var(--line2);border-radius:10px;padding:15px 22px;margin-bottom:14px;display:flex;align-items:center;gap:22px;flex-wrap:wrap;}
+.t-sym{font-family:var(--display);font-size:26px;letter-spacing:3px;color:var(--cyan);}
+.t-px{font-family:var(--display);font-size:26px;letter-spacing:2px;}
+.t-px.up{color:var(--green);}
+.t-px.dn{color:var(--red);}
+.t-chg{font-family:var(--mono);font-size:11px;padding:3px 9px;border-radius:4px;}
+.t-chg.up{background:rgba(0,230,118,.1);color:var(--green);}
+.t-chg.dn{background:rgba(255,23,68,.1);color:var(--red);}
+.t-meta{margin-left:auto;display:flex;gap:18px;flex-wrap:wrap;}
+.t-it .lb{font-family:var(--mono);font-size:8px;color:var(--text3);letter-spacing:2px;}
+.t-it .vl{font-family:var(--mono);font-size:11px;color:var(--text);margin-top:2px;}
+ 
+/* Verdict hero */
+.vh{border-radius:14px;padding:26px 26px 22px;margin-bottom:14px;position:relative;overflow:hidden;}
+.vh.long{background:linear-gradient(135deg,rgba(0,230,118,.08),rgba(0,230,118,.02));border:1px solid rgba(0,230,118,.25);}
+.vh.short{background:linear-gradient(135deg,rgba(255,23,68,.08),rgba(255,23,68,.02));border:1px solid rgba(255,23,68,.25);}
+.vh.no{background:linear-gradient(135deg,rgba(255,196,0,.06),rgba(255,196,0,.01));border:1px solid rgba(255,196,0,.2);}
+.vh-bg{position:absolute;top:0;right:0;font-family:var(--display);font-size:110px;letter-spacing:6px;opacity:.03;line-height:1;padding:8px 16px;pointer-events:none;}
+.vh-top{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;}
+.dir-row{display:flex;align-items:center;gap:14px;}
+.dir-badge{font-family:var(--display);font-size:38px;letter-spacing:3px;padding:9px 24px;border-radius:9px;}
+.dir-badge.LONG{background:rgba(0,230,118,.15);color:var(--green);border:2px solid var(--green);}
+.dir-badge.SHORT{background:rgba(255,23,68,.15);color:var(--red);border:2px solid var(--red);}
+.dir-badge.NO-TRADE{background:rgba(255,196,0,.12);color:var(--gold);border:2px solid var(--gold);}
+.dir-label{font-family:var(--mono);font-size:9px;color:var(--text3);letter-spacing:2px;margin-bottom:5px;}
+.dir-title{font-family:var(--display);font-size:18px;letter-spacing:2px;}
+.dir-short{font-family:var(--mono);font-size:11px;color:var(--text2);margin-top:5px;}
+.conf-box{text-align:right;}
+.conf-num{font-family:var(--display);font-size:50px;line-height:1;}
+.conf-num.high{color:var(--green);}
+.conf-num.mid{color:var(--gold);}
+.conf-num.low{color:var(--red);}
+.conf-lb{font-family:var(--mono);font-size:8px;color:var(--text3);letter-spacing:2px;margin-top:3px;}
+.conf-track{height:4px;background:var(--line);border-radius:2px;overflow:hidden;margin-top:18px;}
+.conf-fill{height:100%;border-radius:2px;transition:width .9s ease;}
+.conf-fill.high{background:linear-gradient(90deg,var(--green2),var(--green));}
+.conf-fill.mid{background:linear-gradient(90deg,#cc8800,var(--gold));}
+.conf-fill.low{background:linear-gradient(90deg,var(--red2),var(--red));}
+.vh-reason{margin-top:15px;padding-top:15px;border-top:1px solid rgba(255,255,255,.05);font-size:13.5px;line-height:1.75;color:var(--text2);}
+ 
+/* Trade grid */
+.td-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:11px;margin-bottom:14px;}
+.td-card{background:var(--bg1);border:1px solid var(--line2);border-radius:12px;padding:18px;}
+.td-lb{font-family:var(--mono);font-size:8px;color:var(--text3);letter-spacing:2px;margin-bottom:7px;}
+.td-main{font-family:var(--display);font-size:23px;letter-spacing:2px;margin-bottom:3px;}
+.td-main.entry{color:var(--cyan);}
+.td-main.sl{color:var(--red);}
+.td-main.tp{color:var(--green);}
+.td-main.gold{color:var(--gold);font-size:18px;}
+.td-sub{font-family:var(--mono);font-size:9px;color:var(--text3);}
+ 
+/* RR banner */
+.rr-banner{background:linear-gradient(135deg,var(--bg2),var(--bg3));border:1px solid var(--line2);border-radius:12px;padding:18px 24px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;}
+.rr-it{text-align:center;}
+.rr-lb{font-family:var(--mono);font-size:8px;color:var(--text3);letter-spacing:2px;margin-bottom:5px;}
+.rr-vl{font-family:var(--display);font-size:22px;letter-spacing:2px;}
+.rr-vl.gold{color:var(--gold);}
+.rr-vl.green{color:var(--green);}
+.rr-vl.cyan{color:var(--cyan);}
+.rr-div{width:1px;height:36px;background:var(--line);}
+ 
+/* Indicators */
+.ind-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:9px;margin-bottom:14px;}
+.ind-c{background:var(--bg1);border:1px solid var(--line);border-radius:10px;padding:13px 10px;text-align:center;}
+.ind-c .lb{font-family:var(--mono);font-size:8px;color:var(--text3);letter-spacing:1.5px;margin-bottom:7px;}
+.ind-c .vl{font-family:var(--mono);font-size:13px;font-weight:600;}
+.ind-c .vl.bull{color:var(--green);}
+.ind-c .vl.bear{color:var(--red);}
+.ind-c .vl.neut{color:var(--gold);}
+.ind-c .raw{font-family:var(--mono);font-size:9px;color:var(--text3);margin-top:3px;}
+ 
+/* Analysis */
+.ab{background:var(--bg1);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:14px;}
+.ab-hd{font-family:var(--mono);font-size:9px;color:var(--text3);letter-spacing:2px;margin-bottom:12px;display:flex;align-items:center;gap:10px;}
+.ab-hd::after{content:'';flex:1;height:1px;background:var(--line);}
+.ab-txt{font-size:13.5px;line-height:1.8;color:var(--text2);}
+ 
+/* Warning */
+.warn{background:rgba(255,196,0,.05);border:1px solid rgba(255,196,0,.18);border-radius:10px;padding:13px 16px;font-family:var(--mono);font-size:10px;color:rgba(255,196,0,.65);line-height:1.7;}
+.ts-row{display:flex;justify-content:space-between;margin-top:12px;}
+.ts{font-family:var(--mono);font-size:9px;color:var(--text3);letter-spacing:.5px;}
+ 
+@media(max-width:650px){
+  .td-grid{grid-template-columns:1fr 1fr;}
+  .ind-grid{grid-template-columns:repeat(3,1fr);}
+  .sp-row{flex-direction:column;}
+  .tf-grp{flex-wrap:wrap;}
+  .scan-btn{min-width:auto;width:100%;padding:14px;}
+}
+</style>
+</head>
+<body>
+<div class="orb a"></div><div class="orb b"></div>
+<div class="wrap">
+ 
+  <div class="hdr">
+    <div class="hdr-left">
+      <div class="logo-hex">A</div>
+      <div>
+        <div class="logo-name">APEX</div>
+        <div class="logo-tag">PRO SIGNAL ENGINE · v2.1</div>
+      </div>
+    </div>
+    <div class="live-pill">
+      <div class="live-dot"></div>
+      <span class="live-txt">CRYPTOCOMPARE LIVE</span>
+    </div>
+  </div>
+ 
+  <div class="api-row">
+    <div class="api-tag">GEMINI KEY</div>
+    <input class="api-inp" type="password" id="apiKey" placeholder="Paste your free Gemini API key from ai.google.dev">
+  </div>
+ 
+  <div class="search-panel">
+    <div class="sp-label">SIGNAL SCANNER</div>
+    <div class="sp-row">
+      <input class="sym-inp" type="text" id="symIn" placeholder="BTC · ETH · SOL · BNB" maxlength="12">
+      <div class="tf-grp" id="tfGrp">
+        <button class="tf-btn" onclick="setTf(this,'hours','1')">1H</button>
+        <button class="tf-btn on" onclick="setTf(this,'hours','4')">4H</button>
+        <button class="tf-btn" onclick="setTf(this,'day','1')">1D</button>
+      </div>
+      <button class="scan-btn" id="scanBtn" onclick="runScan()">SCAN</button>
+    </div>
+    <div class="quick">
+      <span style="font-family:var(--mono);font-size:9px;color:var(--text3);letter-spacing:1px;align-self:center;">QUICK:</span>
+      <button class="qb" onclick="qs('BTC')">BTC</button>
+      <button class="qb" onclick="qs('ETH')">ETH</button>
+      <button class="qb" onclick="qs('SOL')">SOL</button>
+      <button class="qb" onclick="qs('BNB')">BNB</button>
+      <button class="qb" onclick="qs('XRP')">XRP</button>
+      <button class="qb" onclick="qs('DOGE')">DOGE</button>
+      <button class="qb" onclick="qs('ADA')">ADA</button>
+      <button class="qb" onclick="qs('AVAX')">AVAX</button>
+      <button class="qb" onclick="qs('LINK')">LINK</button>
+      <button class="qb" onclick="qs('DOT')">DOT</button>
+    </div>
+  </div>
+ 
+  <div class="err" id="errBox"></div>
+ 
+  <div class="loader" id="loader">
+    <div class="spin"></div>
+    <div class="loader-name" id="lName">—</div>
+    <ul class="steps">
+      <li id="s1">Fetching live OHLCV from CryptoCompare</li>
+      <li id="s2">Computing RSI · MACD · EMA · Bollinger</li>
+      <li id="s3">Detecting support &amp; resistance pivots</li>
+      <li id="s4">Running AI confluence engine</li>
+      <li id="s5">Calculating 1:3 RR entry · TP · SL</li>
+    </ul>
+  </div>
+ 
+  <div class="res" id="res"></div>
+</div>
+ 
+<script>
+// ── State ──
+let tfType='hours', tfAgg='4';
+function setTf(btn,type,agg){
+  document.querySelectorAll('.tf-btn').forEach(b=>b.classList.remove('on'));
+  btn.classList.add('on'); tfType=type; tfAgg=agg;
+}
+function qs(s){ document.getElementById('symIn').value=s; }
+ 
+// ── Loader steps ──
+function sa(id){ document.querySelectorAll('.steps li').forEach(l=>l.classList.remove('act')); document.getElementById(id).classList.add('act'); }
+function sd(id){ const e=document.getElementById(id); e.classList.remove('act'); e.classList.add('done'); }
+function rs(){ document.querySelectorAll('.steps li').forEach(l=>l.classList.remove('done','act')); }
+ 
+/** First balanced {...} in s (string-aware), or null */
+function extractBalancedJsonObject(s){
+  const start=s.indexOf('{');
+  if(start<0) return null;
+  let depth=0,inStr=false,esc=false;
+  for(let i=start;i<s.length;i++){
+    const c=s[i];
+    if(inStr){
+      if(esc){esc=false;continue;}
+      if(c==='\\'){esc=true;continue;}
+      if(c==='"'){inStr=false;continue;}
+      continue;
+    }
+    if(c==='"'){inStr=true;continue;}
+    if(c==='{')depth++;
+    else if(c==='}'){
+      depth--;
+      if(depth===0) return s.slice(start,i+1);
+    }
+  }
+  return null;
+}
+ 
+function parseAiTradeJson(raw,finishReason){
+  const t=(raw||'').replace(/^\uFEFF/,'').trim();
+  if(!t) throw new Error('Empty AI reply. Check quota or try again.');
+  const tryParse=(chunk)=>{
+    const x=(chunk||'').trim();
+    if(!x) return null;
+    try{ return JSON.parse(x);}catch(_){ return null;}
+  };
+  let o=tryParse(t);
+  if(o) return o;
+  const stripped=t.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+  o=tryParse(stripped);
+  if(o) return o;
+  const bal=extractBalancedJsonObject(stripped)||extractBalancedJsonObject(t);
+  if(bal){
+    o=tryParse(bal);
+    if(o) return o;
+  }
+  const head=t.length>220?t.slice(0,220)+'…':t;
+  let msg='Could not parse AI JSON. ';
+  if(finishReason==='MAX_TOKENS') msg+='Reply hit maxOutputTokens (truncated). ';
+  msg+='Raw start: '+head.replace(/\s+/g,' ');
+  throw new Error(msg);
+}
+ 
+// ── Indicators ──
+function rsi(c,p=14){
+  if(c.length<p+1) return null;
+  let g=0,l=0;
+  for(let i=1;i<=p;i++){const d=c[i]-c[i-1];d>0?g+=d:l-=d;}
+  let ag=g/p,al=l/p;
+  for(let i=p+1;i<c.length;i++){const d=c[i]-c[i-1];ag=(ag*(p-1)+(d>0?d:0))/p;al=(al*(p-1)+(d<0?-d:0))/p;}
+  if(al===0) return 100;
+  return +(100-100/(1+ag/al)).toFixed(2);
+}
+ 
+function ema(c,p){
+  if(c.length<p) return null;
+  const k=2/(p+1);
+  let e=c.slice(0,p).reduce((a,b)=>a+b)/p;
+  for(let i=p;i<c.length;i++) e=c[i]*k+e*(1-k);
+  return +e.toFixed(6);
+}
+ 
+function macd(c){
+  if(c.length<27) return null;
+  const k12=2/13,k26=2/27,k9=2/10;
+  let e12=c.slice(0,12).reduce((a,b)=>a+b)/12;
+  let e26=c.slice(0,26).reduce((a,b)=>a+b)/26;
+  const arr=[];
+  for(let i=12;i<c.length;i++) e12=c[i]*k12+e12*(1-k12);
+  for(let i=26;i<c.length;i++) e26=c[i]*k26+e26*(1-k26);
+  let te12=c.slice(0,12).reduce((a,b)=>a+b)/12;
+  let te26=c.slice(0,26).reduce((a,b)=>a+b)/26;
+  for(let i=12;i<26;i++) te12=c[i]*k12+te12*(1-k12);
+  for(let i=26;i<c.length;i++){te12=c[i]*k12+te12*(1-k12);te26=c[i]*k26+te26*(1-k26);arr.push(te12-te26);}
+  if(arr.length<9) return null;
+  let sig=arr.slice(0,9).reduce((a,b)=>a+b)/9;
+  for(let i=9;i<arr.length;i++) sig=arr[i]*k9+sig*(1-k9);
+  const hist=arr[arr.length-1]-sig;
+  const macdLine=e12-e26;
+  return {macd:+macdLine.toFixed(6),signal:+sig.toFixed(6),hist:+hist.toFixed(6)};
+}
+ 
+function bb(c,p=20,m=2){
+  if(c.length<p) return null;
+  const sl=c.slice(-p),mn=sl.reduce((a,b)=>a+b)/p;
+  const sd=Math.sqrt(sl.reduce((a,b)=>a+(b-mn)**2,0)/p);
+  return{upper:+(mn+m*sd).toFixed(4),mid:+mn.toFixed(4),lower:+(mn-m*sd).toFixed(4)};
+}
+ 
+function atr(h,l,c,p=14){
+  if(c.length<p+1) return null;
+  const trs=[];
+  for(let i=1;i<c.length;i++) trs.push(Math.max(h[i]-l[i],Math.abs(h[i]-c[i-1]),Math.abs(l[i]-c[i-1])));
+  let a=trs.slice(0,p).reduce((x,y)=>x+y)/p;
+  for(let i=p;i<trs.length;i++) a=(a*(p-1)+trs[i])/p;
+  return +a.toFixed(4);
+}
+ 
+function pivots(c,h,l,n=8){
+  const pH=[],pL=[];
+  for(let i=n;i<c.length-n;i++){
+    let ph=true,pl=true;
+    for(let j=1;j<=n;j++){if(h[i]<=h[i-j]||h[i]<=h[i+j])ph=false;if(l[i]>=l[i-j]||l[i]>=l[i+j])pl=false;}
+    if(ph)pH.push(h[i]); if(pl)pL.push(l[i]);
+  }
+  const p=c[c.length-1];
+  return{sup:pL.filter(x=>x<p).sort((a,b)=>b-a).slice(0,3),res:pH.filter(x=>x>p).sort((a,b)=>a-b).slice(0,3)};
+}
+ 
+function volTrend(v){
+  if(v.length<20) return 'NORMAL';
+  const r=v.slice(-5).reduce((a,b)=>a+b)/5,avg=v.slice(-20).reduce((a,b)=>a+b)/20;
+  return r/avg>1.5?'HIGH':r/avg<0.7?'LOW':'NORMAL';
+}
+ 
+function candlePattern(o,c,h,l){
+  const n=c.length; if(n<2) return 'none';
+  const cv=c[n-1],ov=o[n-1],hv=h[n-1],lv=l[n-1];
+  const body=Math.abs(cv-ov),range=hv-lv;
+  if(range===0) return 'none';
+  if(body/range<0.1) return 'doji';
+  const lw=(Math.min(cv,ov)-lv)/range,uw=(hv-Math.max(cv,ov))/range;
+  if(cv>ov&&lw>0.6) return 'hammer';
+  if(cv<ov&&uw>0.6) return 'shooting_star';
+  const pc=c[n-2],po=o[n-2];
+  if(cv>ov&&ov<pc&&cv>po&&pc>po) return 'bullish_engulfing';
+  if(cv<ov&&ov>pc&&cv<po&&pc<po) return 'bearish_engulfing';
+  return 'none';
+}
+ 
+// ── CryptoCompare fetch ──
+async function fetchCC(sym,type,agg,limit=200){
+  const base='https://min-api.cryptocompare.com/data/v2';
+  const ep=type==='day'?'histoday':'histohour';
+  const url=`${base}/${ep}?fsym=${sym.toUpperCase()}&tsym=USD&limit=${limit}&aggregate=${agg}`;
+  const r=await fetch(url);
+  if(!r.ok) throw new Error(`CryptoCompare error ${r.status}`);
+  const d=await r.json();
+  if(d.Response==='Error') throw new Error(d.Message||'Symbol not found on CryptoCompare');
+  const data=d.Data?.Data;
+  if(!data||data.length<50) throw new Error('Not enough data. Try a more popular coin.');
+  return data;
+}
+ 
+async function fetchPrice(sym){
+  const r=await fetch(`https://min-api.cryptocompare.com/data/price?fsym=${sym.toUpperCase()}&tsym=USD`);
+  if(!r.ok) return null;
+  const d=await r.json();
+  return d.USD||null;
+}
+ 
+// ── Format ──
+function fmt(n,d=2){
+  if(n===null||n===undefined||isNaN(n)) return 'N/A';
+  const v=parseFloat(n);
+  if(v>10000) return '$'+v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+  if(v>100) return '$'+v.toFixed(2);
+  if(v>1) return '$'+v.toFixed(4);
+  return '$'+v.toFixed(6);
+}
+ 
+// ── Main ──
+async function runScan(){
+  const apiKey=document.getElementById('apiKey').value.trim();
+  const sym=document.getElementById('symIn').value.trim().toUpperCase().replace('USDT','').replace('/','');
+  const errBox=document.getElementById('errBox');
+  errBox.classList.remove('on');
+ 
+  if(!apiKey){errBox.textContent='⚠ Paste your free Gemini API key first (get it free at ai.google.dev)';errBox.classList.add('on');return;}
+  if(!sym){errBox.textContent='⚠ Enter a crypto symbol (BTC, ETH, SOL...)';errBox.classList.add('on');return;}
+ 
+  const btn=document.getElementById('scanBtn');
+  btn.disabled=true;
+  document.getElementById('loader').classList.add('on');
+  document.getElementById('res').classList.remove('on');
+  document.getElementById('lName').textContent=sym+'/USD';
+  rs();
+ 
+  try{
+    // Step 1
+    sa('s1');
+    const [candles,livePrice]=await Promise.all([fetchCC(sym,tfType,tfAgg,200),fetchPrice(sym)]);
+    sd('s1');
+ 
+    // Step 2
+    sa('s2');
+    const opens=candles.map(c=>c.open);
+    const closes=candles.map(c=>c.close);
+    const highs=candles.map(c=>c.high);
+    const lows=candles.map(c=>c.low);
+    const vols=candles.map(c=>c.volumeto);
+ 
+    const price=livePrice||closes[closes.length-1];
+    const rsiNow=rsi(closes);
+    const rsiPrev=rsi(closes.slice(0,-1));
+    const rsiDelta=rsiNow&&rsiPrev?rsiNow-rsiPrev:0;
+    const rsiDir=rsiDelta>1?'RISING':rsiDelta<-1?'FALLING':'FLAT';
+    const macdNow=macd(closes);
+    const ema20=ema(closes,20);
+    const ema50=ema(closes,50);
+    const ema200=ema(closes,200);
+    const bbNow=bb(closes);
+    const atrNow=atr(highs,lows,closes);
+    const vt=volTrend(vols);
+    sd('s2');
+ 
+    // Step 3
+    sa('s3');
+    const sr=pivots(closes,highs,lows);
+    const cp=candlePattern(opens,closes,highs,lows);
+    const htf=ema50&&ema200?(ema50>ema200?'BULLISH':'BEARISH'):'UNKNOWN';
+    const e20=ema20?(price>ema20?'ABOVE':'BELOW'):'N/A';
+    const e50=ema50?(price>ema50?'ABOVE':'BELOW'):'N/A';
+    const e200=ema200?(price>ema200?'ABOVE':'BELOW'):'N/A';
+    // 24h high/low
+    const h24=Math.max(...highs.slice(-24));
+    const l24=Math.min(...lows.slice(-24));
+    const vol24=vols.slice(-24).reduce((a,b)=>a+b,0);
+    const prevClose=closes[closes.length-2];
+    const chg24=prevClose?+((price-prevClose)/prevClose*100).toFixed(2):0;
+    sd('s3');
+ 
+    // Step 4-5
+    sa('s4');
+ 
+    const sys=`You are an elite quantitative crypto trader. Your sole job is finding high-probability setups with MINIMUM 1:3 risk-reward ratio. You are extremely strict — a NO-TRADE is always better than a bad trade.
+ 
+MANDATORY RULES:
+1. LONG setup needs ALL of: RSI 35-62, MACD histogram positive OR just turned positive, price ABOVE EMA50, price near support or breaking out with HIGH volume, HTF trend BULLISH preferred
+2. SHORT setup needs ALL of: RSI 42-72, MACD histogram negative OR just turned negative, price BELOW EMA20, price near resistance or breaking down with HIGH/NORMAL volume
+3. HARD REJECT conditions (return NO-TRADE immediately):
+   - RSI > 75 for LONG attempts
+   - RSI < 25 for SHORT attempts  
+   - Price mid-range (not near support OR resistance)
+   - Volume LOW on any breakout
+   - MACD and RSI contradicting each other
+   - Less than 3 indicators aligning
+4. SL = beyond nearest key level + 0.5x ATR buffer. Never place SL at round numbers.
+5. TP1 = 1:2 RR minimum. TP2 = 1:3 RR minimum. TP3 = 1:5 if major level exists.
+6. If you CANNOT achieve 1:3 RR with a sensible SL → return NO-TRADE
+7. Entry = current price ±0.3% for limit order placement
+8. risk_percent = 1% for normal setups, 1.5% only for A+ setups (5+ indicators aligned)
+ 
+Output must be ONE valid JSON object only (no markdown, no text before or after). Use null for unused numbers. direction must be exactly "LONG", "SHORT", or "NO-TRADE". confidence is an integer 0-100. risk_pct is 1 or 2. Keep verdict under 25 chars, analysis under 220 chars, no_trade_reason under 120 chars (short strings save tokens).
+
+Required keys: direction, confidence, entry_price, entry_low, entry_high, stop_loss, tp1, tp2, tp3, rr_ratio, risk_pct, verdict, analysis, no_trade_reason, invalidation, hold_time
+
+Example (valid JSON shape):
+{"direction":"NO-TRADE","confidence":52,"entry_price":null,"entry_low":null,"entry_high":null,"stop_loss":null,"tp1":null,"tp2":null,"tp3":null,"rr_ratio":null,"risk_pct":1,"verdict":"Wait for alignment","analysis":"Mixed signals. Volume and HTF do not confirm a clean level.","no_trade_reason":"Fewer than four indicators agree.","invalidation":null,"hold_time":"2-5 days"}`;
+ 
+    const usr=`Asset: ${sym}/USD
+Timeframe: ${tfAgg}${tfType==='day'?'D':'H'}
+Live Price: ${fmt(price)}
+24H Change: ${chg24}%
+24H High: ${fmt(h24)} | 24H Low: ${fmt(l24)}
+ 
+=== INDICATORS ===
+RSI(14): ${rsiNow} (${rsiDir})
+MACD Line: ${macdNow?.macd??'N/A'}
+MACD Signal: ${macdNow?.signal??'N/A'}
+MACD Histogram: ${macdNow?.hist??'N/A'} → ${macdNow?(macdNow.hist>0?'POSITIVE / BULLISH':'NEGATIVE / BEARISH'):'N/A'}
+EMA20: ${fmt(ema20)} (price ${e20})
+EMA50: ${fmt(ema50)} (price ${e50})
+EMA200: ${fmt(ema200)} (price ${e200})
+BB Upper: ${fmt(bbNow?.upper)} | Mid: ${fmt(bbNow?.mid)} | Lower: ${fmt(bbNow?.lower)}
+ATR(14): ${fmt(atrNow)}
+Volume Trend: ${vt} (vs 20-candle avg)
+HTF Trend (EMA50 vs EMA200): ${htf}
+Last Candle Pattern: ${cp}
+ 
+=== KEY LEVELS ===
+Supports: ${sr.sup.length?sr.sup.map(s=>fmt(s)).join(', '):'None detected'}
+Resistances: ${sr.res.length?sr.res.map(r=>fmt(r)).join(', '):'None detected'}
+ 
+Apply ALL rules strictly. Only give LONG/SHORT if 4+ indicators align AND 1:3 RR is achievable.`;
+ 
+    const gRes=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({contents:[{parts:[{text:sys+'\n\n'+usr}]}],generationConfig:{temperature:0.1,maxOutputTokens:8192,responseMimeType:'application/json',thinkingConfig:{thinkingBudget:0}}})
+    });
+    if(!gRes.ok){const e=await gRes.json();throw new Error('Gemini: '+(e.error?.message||gRes.status));}
+    const gData=await gRes.json();
+    const cand=gData.candidates?.[0];
+    const fr=cand?.finishReason;
+    if(!cand?.content?.parts?.length){
+      const pb=gData.promptFeedback?.blockReason;
+      throw new Error('No AI text returned'+(fr?` (${fr})`:'')+(pb?` — blocked: ${pb}`:''));
+    }
+    let raw=(cand.content.parts||[]).map(p=>p.text||'').join('');
+    raw=raw.replace(/```json|```/gi,'').trim();
+    const ai=parseAiTradeJson(raw,fr);
+    sd('s4'); sd('s5');
+ 
+    render({sym,price,chg24,h24,l24,vol24,rsiNow,rsiDir,macdNow,ema20,ema50,ema200,bbNow,atrNow,vt,htf,sr,cp,e20,e50,e200},ai);
+ 
+  }catch(e){
+    errBox.textContent='Error: '+e.message;
+    errBox.classList.add('on');
+  }finally{
+    btn.disabled=false;
+    document.getElementById('loader').classList.remove('on');
+  }
+}
+ 
+function render(m,ai){
+  const dir=ai.direction||'NO-TRADE';
+  const conf=parseInt(ai.confidence)||0;
+  const cc=conf>=70?'high':conf>=45?'mid':'low';
+ 
+  // Calc risk/reward %
+  let riskPct='—',rew1='—',rew2='—';
+  if(ai.entry_price&&ai.stop_loss&&ai.tp1){
+    const ep=parseFloat(ai.entry_price),sl=parseFloat(ai.stop_loss),t1=parseFloat(ai.tp1);
+    riskPct=(Math.abs(ep-sl)/ep*100).toFixed(2)+'%';
+    rew1=(Math.abs(t1-ep)/ep*100).toFixed(2)+'%';
+    if(ai.tp2) rew2=(Math.abs(parseFloat(ai.tp2)-ep)/ep*100).toFixed(2)+'%';
+  }
+ 
+  // Indicator colors
+  const rsiC=m.rsiNow<40?'bull':m.rsiNow>70?'bear':'neut';
+  const rsiL=m.rsiNow<35?'OVERSOLD':m.rsiNow>72?'OVERBOUGHT':m.rsiNow<55?'NEUTRAL-BULL':'NEUTRAL';
+  const macdC=m.macdNow?(m.macdNow.hist>0?'bull':'bear'):'neut';
+  const macdL=m.macdNow?(m.macdNow.hist>0?'BULLISH':'BEARISH'):'N/A';
+  const emaStack=m.e50==='ABOVE'&&m.e200==='ABOVE'?'BULLISH':m.e50==='BELOW'&&m.e200==='BELOW'?'BEARISH':'MIXED';
+  const emaC=emaStack==='BULLISH'?'bull':emaStack==='BEARISH'?'bear':'neut';
+  const volC=m.vt==='HIGH'?'bull':m.vt==='LOW'?'bear':'neut';
+  let bbL='MID RANGE',bbC='neut';
+  if(m.bbNow){
+    if(m.price<=m.bbNow.lower){bbL='AT LOWER';bbC='bull';}
+    else if(m.price>=m.bbNow.upper){bbL='AT UPPER';bbC='bear';}
+    else if(m.price>m.bbNow.mid){bbL='ABOVE MID';bbC='bull';}
+    else{bbL='BELOW MID';bbC='bear';}
+  }
+ 
+  const h=`
+  <div class="tbar">
+    <div class="t-sym">${m.sym}/USD</div>
+    <div class="t-px ${m.chg24>=0?'up':'dn'}">${fmt(m.price)}</div>
+    <div class="t-chg ${m.chg24>=0?'up':'dn'}">${m.chg24>=0?'+':''}${m.chg24}%</div>
+    <div class="t-meta">
+      <div class="t-it"><div class="lb">TIMEFRAME</div><div class="vl">${tfAgg}${tfType==='day'?'D':'H'}</div></div>
+      <div class="t-it"><div class="lb">24H HIGH</div><div class="vl">${fmt(m.h24)}</div></div>
+      <div class="t-it"><div class="lb">24H LOW</div><div class="vl">${fmt(m.l24)}</div></div>
+      <div class="t-it"><div class="lb">ATR(14)</div><div class="vl">${fmt(m.atrNow)}</div></div>
+    </div>
+  </div>
+ 
+  <div class="vh ${dir==='LONG'?'long':dir==='SHORT'?'short':'no'}">
+    <div class="vh-bg">${dir}</div>
+    <div class="vh-top">
+      <div class="dir-row">
+        <div class="dir-badge ${dir}">${dir}</div>
+        <div>
+          <div class="dir-label">SIGNAL</div>
+          <div class="dir-title" style="color:${dir==='LONG'?'var(--green)':dir==='SHORT'?'var(--red)':'var(--gold)'}">${dir==='LONG'?'OPEN LONG POSITION':dir==='SHORT'?'OPEN SHORT POSITION':'NO TRADE · WAIT FOR SETUP'}</div>
+          ${ai.verdict?`<div class="dir-short">${ai.verdict}</div>`:''}
+        </div>
+      </div>
+      <div class="conf-box">
+        <div class="conf-num ${cc}">${conf}</div>
+        <div class="conf-lb">CONFIDENCE %</div>
+      </div>
+    </div>
+    <div class="conf-track"><div class="conf-fill ${cc}" style="width:${conf}%"></div></div>
+    ${(ai.analysis||ai.no_trade_reason)?`<div class="vh-reason">${ai.analysis||ai.no_trade_reason}</div>`:''}
+  </div>
+ 
+  ${dir!=='NO-TRADE'?`
+  <div class="td-grid">
+    <div class="td-card">
+      <div class="td-lb">ENTRY ZONE</div>
+      <div class="td-main entry">${ai.entry_low&&ai.entry_high?fmt(ai.entry_low)+' – '+fmt(ai.entry_high):fmt(ai.entry_price)}</div>
+      <div class="td-sub">SET LIMIT ORDER</div>
+    </div>
+    <div class="td-card">
+      <div class="td-lb">STOP LOSS</div>
+      <div class="td-main sl">${fmt(ai.stop_loss)}</div>
+      <div class="td-sub">RISK: ${riskPct} OF ENTRY</div>
+    </div>
+    <div class="td-card">
+      <div class="td-lb">TAKE PROFIT 1</div>
+      <div class="td-main tp">${fmt(ai.tp1)}</div>
+      <div class="td-sub">+${rew1} · CLOSE 50%</div>
+    </div>
+    ${ai.tp2?`<div class="td-card"><div class="td-lb">TAKE PROFIT 2</div><div class="td-main tp">${fmt(ai.tp2)}</div><div class="td-sub">+${rew2} · CLOSE 30%</div></div>`:''}
+    ${ai.tp3?`<div class="td-card"><div class="td-lb">TAKE PROFIT 3</div><div class="td-main tp">${fmt(ai.tp3)}</div><div class="td-sub">TRAIL FINAL 20%</div></div>`:''}
+    <div class="td-card">
+      <div class="td-lb">INVALIDATION</div>
+      <div class="td-main gold">${fmt(ai.invalidation)}</div>
+      <div class="td-sub">EXIT IF PRICE HITS</div>
+    </div>
+  </div>
+ 
+  <div class="rr-banner">
+    <div class="rr-it"><div class="rr-lb">R:R RATIO</div><div class="rr-vl gold">${ai.rr_ratio||'—'}</div></div>
+    <div class="rr-div"></div>
+    <div class="rr-it"><div class="rr-lb">RISK PER TRADE</div><div class="rr-vl cyan">${ai.risk_pct||1}% CAPITAL</div></div>
+    <div class="rr-div"></div>
+    <div class="rr-it"><div class="rr-lb">HOLD TIME</div><div class="rr-vl green">${ai.hold_time||'N/A'}</div></div>
+    <div class="rr-div"></div>
+    <div class="rr-it"><div class="rr-lb">HTF TREND</div><div class="rr-vl" style="color:${m.htf==='BULLISH'?'var(--green)':m.htf==='BEARISH'?'var(--red)':'var(--gold)'}">${m.htf}</div></div>
+    <div class="rr-div"></div>
+    <div class="rr-it"><div class="rr-lb">CANDLE</div><div class="rr-vl" style="color:var(--text);font-size:14px;">${m.cp.replace(/_/g,' ').toUpperCase()}</div></div>
+  </div>`:''}
+ 
+  <div class="ind-grid">
+    <div class="ind-c"><div class="lb">RSI · 14</div><div class="vl ${rsiC}">${rsiL}</div><div class="raw">${m.rsiNow??'N/A'} · ${m.rsiDir}</div></div>
+    <div class="ind-c"><div class="lb">MACD</div><div class="vl ${macdC}">${macdL}</div><div class="raw">hist: ${m.macdNow?.hist??'N/A'}</div></div>
+    <div class="ind-c"><div class="lb">EMA STACK</div><div class="vl ${emaC}">${emaStack}</div><div class="raw">20·50·200</div></div>
+    <div class="ind-c"><div class="lb">VOLUME</div><div class="vl ${volC}">${m.vt}</div><div class="raw">vs 20-avg</div></div>
+    <div class="ind-c"><div class="lb">BOLL BANDS</div><div class="vl ${bbC}">${bbL}</div><div class="raw">period 20</div></div>
+  </div>
+ 
+  ${ai.analysis?`<div class="ab"><div class="ab-hd">AI ANALYSIS</div><div class="ab-txt">${ai.analysis}</div></div>`:''}
+ 
+  <div class="warn">⚠ RISK DISCLAIMER — AI-assisted analysis only. Crypto is highly volatile. Never risk more than ${ai.risk_pct||1}-2% per trade. Always use your stop loss. This is not financial advice.</div>
+  <div class="ts-row">
+    <span class="ts">${new Date().toUTCString()}</span>
+    <span class="ts">APEX · GEMINI AI + CRYPTOCOMPARE</span>
+  </div>`;
+ 
+  const el=document.getElementById('res');
+  el.innerHTML=h; el.classList.add('on');
+  el.scrollIntoView({behavior:'smooth',block:'start'});
+}
+ 
+document.addEventListener('DOMContentLoaded',()=>{
+  document.getElementById('symIn').addEventListener('keydown',e=>{if(e.key==='Enter')runScan();});
+});
+</script>
+</body>
+</html>
+ 
